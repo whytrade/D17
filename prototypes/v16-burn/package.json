@@ -1,0 +1,18 @@
+{
+  "name": "v16-burn-prototype",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Burn prototype: the launch's pool is a normal Uniswap V4 pool; beside it, one contract per launch owns the pool's full-range position and lets any holder burn tokens for their share of the pool's ETH.",
+  "scripts": {
+    "build": "hardhat build --quiet",
+    "test": "hardhat build --quiet && node test/burn-hook.mjs"
+  },
+  "devDependencies": {
+    "@uniswap/v4-core": "1.0.2",
+    "@uniswap/v4-periphery": "1.0.3",
+    "ethers": "^6.16.0",
+    "hardhat": "3.18.1"
+  }
+}
