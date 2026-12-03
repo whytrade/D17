@@ -65,7 +65,7 @@ Anyone else active changes what a buyer can take, not what the holders who do no
 | | Statement |
 |---|---|
 | U1, U2 | Uniswap's round-down amounts are one floor of L × K, so a removed slice and the rest lose at most 1 unit between them, on each side. |
-| C1 | The contract always holds what a burn owes. The cap at its balance in `_burn` never changed a payout, so it is removed. On chain: all 6,680 burns worked out in the suite. |
+| C1 | The contract always holds what a burn owes. The cap at its balance in `_burn` never changed a payout, so it is removed. On chain: all 6,579 burns worked out in the suite. |
 | B1 | A burn never pays over E × amount / S. |
 | B2 | When it pays anything, no other holder's share falls. |
 | B3 | When it pays 0, the other holders end at most 1 wei short in total. |

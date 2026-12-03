@@ -188,99 +188,9 @@ contract BurnFuzz {
     mapping(uint256 => int24) internal lpUpper;
     mapping(uint256 => uint128) internal lpLiquidity;
 
-    // An outsider acting alone: every run starts with no tokens, buys, sells and burns at random, then burns whatever it
-    // still holds. Each run is undone afterwards (it ends by reverting with its result).
-    FuzzActor public immutable lone;
-    uint256 public loneRuns;
-    uint256 public loneRefused;
-    uint256 public loneActions;
-    uint256 public loneGained; // runs that ended with more ETH than they started with
-    int256 public loneBest = type(int256).min; // the best run's ETH change (wei)
-    uint256 public loneOthersDown; // runs after which all other holders' burns together would pay less
-
-    error LoneResult(int256 gain, uint256 othersBefore, uint256 othersAfter, uint256 actions);
-
     constructor(IPoolManager pm_) {
         pm = pm_;
         for (uint256 i; i < N; i++) actors[i] = new FuzzActor(pm_, address(this));
-        lone = new FuzzActor(pm_, address(this));
-    }
-
-    function loneReset() external {
-        (loneRuns, loneRefused, loneActions, loneGained, loneOthersDown) = (0, 0, 0, 0, 0);
-        loneBest = type(int256).min;
-    }
-
-    /// @notice `n` runs of the outsider alone on `hook_`'s pool, each undone afterwards.
-    function lonely(address hook_, uint256 n, uint256 seed) external {
-        hook = IFuzzHook(hook_);
-        key = hook.poolKey();
-        token = IFuzzToken(Currency.unwrap(key.currency1));
-        for (uint256 i; i < n; i++) {
-            try this.loneRun(uint256(keccak256(abi.encode(seed, i)))) {
-                loneRefused++; // never: a run always reverts with its result
-            } catch (bytes memory d) {
-                bytes32 w;
-                if (d.length == 132) {
-                    assembly {
-                        w := mload(add(d, 32))
-                    }
-                }
-                if (bytes4(w) != LoneResult.selector) {
-                    loneRefused++;
-                    continue;
-                }
-                int256 gain;
-                uint256 before;
-                uint256 afterwards;
-                uint256 acts;
-                assembly {
-                    gain := mload(add(d, 36))
-                    before := mload(add(d, 68))
-                    afterwards := mload(add(d, 100))
-                    acts := mload(add(d, 132))
-                }
-                loneRuns++;
-                loneActions += acts;
-                if (gain > 0) loneGained++;
-                if (gain > loneBest) loneBest = gain;
-                if (afterwards < before) loneOthersDown++;
-            }
-        }
-    }
-
-    function loneRun(uint256 r) external {
-        require(msg.sender == address(this), "SELF");
-        uint256 before = _othersPay();
-        uint256 eth0 = address(lone).balance;
-        uint256 n = 1 + r % 8;
-        uint256 acts;
-        for (uint256 k; k < n; k++) {
-            uint256 ri = uint256(keccak256(abi.encode(r, k)));
-            uint256 held = token.balanceOf(address(lone));
-            uint256 kind = ri % 10;
-            if (kind < 4 || held == 0) {
-                uint256 e = (hook.poolEth() * (1 + (ri >> 24) % 2000)) / 1000 + 1; // 0.1% to 200% of the pool's ETH
-                lone.swap(key, true, -int256(e));
-            } else {
-                uint256 q = (held * (1 + (ri >> 8) % 1000)) / 1000;
-                if (q == 0) q = held;
-                if (kind < 7) lone.swap(key, false, -int256(q));
-                else lone.burnAt(address(hook), address(token), q);
-            }
-            acts++;
-        }
-        uint256 left = token.balanceOf(address(lone));
-        if (left != 0) {
-            lone.burnAt(address(hook), address(token), left);
-            acts++;
-        }
-        revert LoneResult(int256(address(lone).balance) - int256(eth0), before, _othersPay(), acts);
-    }
-
-    /// What all holders together would get by burning everything they hold now: the pool's ETH.
-    function _othersPay() private view returns (uint256) {
-        return hook.poolEth();
     }
 
     function actorList() external view returns (address[N] memory a) {

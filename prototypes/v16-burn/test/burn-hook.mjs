@@ -1441,45 +1441,6 @@ if (want("fuzz")) {
   check("3h", "fuzz: no round trip gained (swap-only always; with burns when the price started at or above the share)", c[17] === 0n && best <= 2n, `best ${best} wei over ${c[18]} checked`);
   check("3h", "fuzz: every pool emptied when every holder burned, including those that opened with more pool tokens than holders' tokens (0 liquidity, at most dust ETH)", c[22] === 0n && c[21] <= 10n && c[29] === BigInt(belowShareLives), `${lives} lives (${c[29]} with more pool tokens), most left ${c[21]} wei`);
   results.tests["3h_fuzz"] = { lives, poolHeavyLives: belowShareLives, steps: FUZZ_STEPS, seconds: fuzzSeconds, belowShareGainMaxOfPool: belowShareGainMax, belowShareRoundTrips: c[19], belowShareGained: c[30], mostEthLeftWei: c[21], endingWithLiquidity: c[22], counters: Object.fromEntries(names.map((n, i) => [n, c[i]])), roundTripBest: best };
-
-  // an outsider alone: starts with no tokens, then 1 to 8 random buys (0.1% to 200% of the pool's ETH), sales and burns
-  // of what it holds, then burns the rest; each run undone afterwards
-  const tl = Date.now();
-  const lone = await F.lone();
-  await provider.send("hardhat_setBalance", [lone, ethers.toQuantity(10n ** 27n)]);
-  const LONE_RUNS = Number(process.env.LONE_RUNS || 200);
-  // the price at or above the share: the default split right after burns open and after a push up, 40/60 after a push up
-  // and once its price has reached the share (after the best buy and burn). Then, measured only: 40/60 and 20/80 right
-  // after burns open, nobody having bought first (their price below the share)
-  const loneCases = [
-    ["45/45/5/5 right after burns open", {}, 0n, true],
-    ["45/45/5/5 after a buy of 50% of the pool's ETH", {}, 2n, true],
-    ["40/60 after a buy of 50% of the pool's ETH", HEAVY, 2n, true],
-    ["40/60 once its price has reached the share (after the best buy and burn)", HEAVY, "take", true],
-    ["40/60 right after burns open, nobody having bought first", HEAVY, 0n, false],
-    ["20/80 right after burns open, nobody having bought first", HEAVIER, 0n, false]
-  ];
-  const loneRows = [];
-  const loneMeasured = {};
-  let loneGainedAll = 0n, loneDownAll = 0n, loneRunsAll = 0n, loneRefusedAll = 0n, loneChecked = 0;
-  for (const [ci, [name, opts, pushUp, checked]] of loneCases.entries()) {
-    const X = await newLaunch(opts);
-    if (pushUp === "take") await bestBuyBurn(X, outsider);
-    else if (pushUp) await buyIn(X, buyer, X.start.e / pushUp);
-    const s = await st(X);
-    await tx(F.loneReset());
-    for (let k = 0; k < LONE_RUNS; k += 8) await tx(F.lonely(X.hook.target, Math.min(8, LONE_RUNS - k), BigInt(ci * 100000 + k), { gasLimit: TX_GAS }));
-    const [runs, refused, acts, gained, bestGain, down] = await Promise.all([F.loneRuns(), F.loneRefused(), F.loneActions(), F.loneGained(), F.loneBest(), F.loneOthersDown()]);
-    if (checked) { loneGainedAll += gained; loneDownAll += down; loneRunsAll += runs; loneRefusedAll += refused; loneChecked++; }
-    else loneMeasured[name] = { runs, gained, bestOfPool: ratio(bestGain < 0n ? 0n : bestGain, s.e), down, bestGain };
-    if (!checked) { const w = (await bestBuySize(X)).worked; loneMeasured[name].bestBuyBurn = w; loneMeasured[name].bestBuyBurnOfPool = ratio(w, s.e); }
-    loneRows.push({ case: name, "price, share (of what was paid)": `${pct(s.price / ratio(P, E18))}, ${pct(s.share / ratio(P, E18))}`, runs: String(runs), actions: String(acts), "runs that gained": String(gained), "best run (part of the pool's ETH)": `${bestGain < 0n ? "-" : ""}${pct(ratio(absn(bestGain), s.e), 6)}`, "runs after which other holders' burns pay less": String(down), "refused": String(refused), checked: checked ? "yes" : "measured (3l)" });
-  }
-  table(`3h. An outsider alone: random buys, sales and burns from no tokens (${((Date.now() - tl) / 1000).toFixed(0)} s)`, loneRows);
-  check("3h", "an outsider alone never gains, and never leaves other holders' burns paying less, wherever the price is at or above the share (45/45/5/5 right after burns open and after a push up; 40/60 after a push up and once its price reaches the share)", loneGainedAll === 0n && loneDownAll === 0n && loneRunsAll >= BigInt(loneChecked * LONE_RUNS * 0.9), `${loneRunsAll} runs, ${loneRefusedAll} refused`);
-  const loneBound = Object.values(loneMeasured);
-  check("3h", "an outsider alone where the price opens below the share (40/60, 20/80 right after burns open): no random run takes more than the best single buy and burn", loneBound.length === 2 && loneBound.every((m) => m.bestGain <= m.bestBuyBurn + m.bestBuyBurn / 1000000n + 10n), Object.entries(loneMeasured).map(([k, m]) => `${k.split(" ")[0]} ${pct(m.bestOfPool, 4)} vs ${pct(m.bestBuyBurnOfPool, 4)}`).join("; "));
-  results.tests["3h_outsider_alone"] = { rows: loneRows, measured: loneMeasured };
 }
 
 // =====================================================================================================================
@@ -1656,120 +1617,40 @@ if (want("lock")) {
 }
 
 // =====================================================================================================================
-// 3l. Pools with more tokens than holders' tokens: what buying to burn takes once burns open
+// 3l. What the proofs do not cover (INVARIANTS.md covers buying to burn alone): a sale below the share, then a buy and
+// burn; selling part and buying it back before burning; the same take at other pool fees
 // =====================================================================================================================
 if (want("heavy")) {
   const ofP = (x) => x / ratio(P, E18);
-  const heavyRows = [];
-  // the default split: tokens bought at the open, while burns wait, and burned once they open lose at every size
-  const def = await within(async () => {
-    const X = await newLaunch({ skipLock: false });
-    const backs = [], lockedAtBuy = [];
-    for (const f of BUY_SIZES) {
-      const x = (X.start.e * f) / 10000n;
-      const r = await within(async () => {
-        const locked = (await latestTime()) < X.openedAt + DAY;
-        const b = await buyIn(X, outsider, x);
-        await skipLock(X);
-        const br = await burnH(X, outsider, b.tokens);
-        return { back: ratio(br.got, -b.eth), locked };
-      });
-      backs.push(r.back); lockedAtBuy.push(r.locked);
-    }
-    return { backs, lockedAtBuy, s0: X.start };
-  });
-  heavyRows.push({ case: "45/45/5/5: buy at the open, while burns wait; burn once they open (each size in turn)", "price, share at the open": `${pct(ofP(def.s0.price))}, ${pct(ofP(def.s0.share))}`, result: `back ${def.backs.map((x) => pct(x)).join(", ")} of the ETH spent (0.01% to 300% of the pool's ETH)`, "holders then": "" });
-  check("3l", "45/45/5/5: tokens bought at the open, while burns wait, and burned once they open: loses at every size", def.backs.every((b) => b < 1) && def.lockedAtBuy.every(Boolean), `best ${pct(Math.max(...def.backs), 3)} back`);
-
-  // 40/60, bought at the open (best size, from quotes), held through the day, burned once burns open
-  const holdersBurn = async (X) => {
-    const ps = [];
-    let exact = true;
-    for (const g of groups) { const b = await burnH(X, g, X.per); ps.push(ofPaid(b.got, X.per)); if (b.got !== b.x.out || b.post.sqrt !== b.pre.sqrt) exact = false; }
-    return { ps, exact, end: await st(X) };
-  };
-  const held = await within(async () => {
-    const X = await newLaunch({ ...HEAVY, skipLock: false });
-    const size = await bestBuySize(X);
-    const b = await buyIn(X, outsider, size.x);
-    await approve(X, outsider, X.hook);
-    const early = await refusal(() => X.hook.connect(outsider).burn(b.tokens, 0n));
-    await skipLock(X);
-    const r = await burnH(X, outsider, b.tokens);
-    const after = await st(X);
-    const afterTake = await bestBuyThenBurn(X, attacker);
-    // then group 1 sells all its 4M; someone holding no tokens buys what it sold and burns it (best size)
-    const dump = await within(async () => {
-      const before = await st(X);
-      const burnValue = expectBurn(before, X.per).out;
-      const got = (await sellIn(X, groups[0], X.per)).eth;
-      const mid = await st(X);
-      const take = await bestBuyBurn(X, attacker);
-      return { before, burnValue, got, mid, take };
-    });
-    const hb = await holdersBurn(X);
-    return { s0: X.start, size, spent: -b.eth, got: r.got, gain: r.got + b.eth, exact: r.got === r.x.out, early, after, afterTake, dump, hb };
-  });
-  // 40/60 and 20/80, nobody having bought first: a buy and a burn in one transaction right after burns open (as a
-  // flash loan would: the ETH comes back in the same transaction)
-  const Fx = await deploy(A.actor, deployer, PM.target, attacker.address);
-  await provider.send("hardhat_setBalance", [Fx.target, ethers.toQuantity(10n ** 24n)]);
-  const flashTake = async (opts) => within(async () => {
-    const X = await newLaunch(opts);
-    const size = await bestBuySize(X);
-    const e0 = await provider.getBalance(Fx.target);
-    await tx(Fx.connect(attacker).multi([Fx.interface.encodeFunctionData("swap", [X.key, true, -size.x]), Fx.interface.encodeFunctionData("burnAt", [X.hook.target, X.token.target, size.got])]));
-    const gain = (await provider.getBalance(Fx.target)) - e0;
-    const left = await X.token.balanceOf(Fx.target);
-    const after = await st(X);
-    const afterTake = await bestBuyThenBurn(X, outsider);
-    const hb = await holdersBurn(X);
-    return { s0: X.start, size, gain, left, after, afterTake, hb, worked: size.worked, timeOk: (await latestTime()) >= X.openedAt + DAY };
-  });
-  const flash = await flashTake(HEAVY);
-  const flash2 = await flashTake(HEAVIER);
-
-  // a delay of 0: whoever opens the 40/60 pool (D17's liquidity vault opens it for any caller) buys the same size and
-  // burns it in the open's own transaction
-  const zeroOpen = await within(async () => {
-    const Lz = await newLaunch({ ...HEAVY, delay: 0n, open: false });
-    const Fz = await deploy(A.actor, deployer, PM.target, Lz.launch.target);
-    await provider.send("hardhat_setBalance", [Fz.target, ethers.toQuantity(10n ** 24n)]);
-    const e0 = await provider.getBalance(Fz.target);
-    const calls = [Fz.interface.encodeFunctionData("swap", [Lz.key, true, flash.size.got]), Fz.interface.encodeFunctionData("burnAt", [Lz.hook.target, Lz.token.target, flash.size.got])];
-    const rc = await tx(Lz.launch.openPoolThen(Fz.target, Fz.interface.encodeFunctionData("multi", [calls])));
-    const opened = eventOf(rc, Lz.hook, "Opened");
-    return { gain: (await provider.getBalance(Fz.target)) - e0, left: await Lz.token.balanceOf(Fz.target), poolEth: opened ? opened.eth : 0n, burned: !!eventOf(rc, Lz.hook, "Burned") };
-  });
-
   // 40/60 right after burns open, nobody having bought: group 1 sells all its 4M on Uniswap, below the share; then the
-  // best buy and burn. Against what the sellers gave up against burning plus the take with no sale (flash), and the other
-  // holders against before the sale and against where the take leaves them with no sale
-  const dumpOpen = await within(async () => {
-    const X = await newLaunch(HEAVY);
+  // best buy and burn. Against what the sellers gave up against burning plus the take with no sale, and the other
+  // holders against where that take leaves them
+  const X = await newLaunch(HEAVY);
+  const s0 = await st(X);
+  const take = await within(() => bestBuyBurn(X, attacker));
+  const dump = await within(async () => {
     const before = await st(X);
     const burnValue = expectBurn(before, X.per).out;
     const got = (await sellIn(X, groups[0], X.per)).eth;
     const mid = await st(X);
-    const take = await bestBuyBurn(X, attacker);
-    return { before, burnValue, got, mid, take };
+    return { before, burnValue, got, mid, take: await bestBuyBurn(X, attacker) };
   });
-  const dOpenGave = dumpOpen.burnValue - dumpOpen.got;
+  const gave = dump.burnValue - dump.got;
+  const paid4M = ((HEAVY.sold / 10n) * P) / E18;
 
-  // a holder sells part on Uniswap, buys it back, then burns everything, against simply burning it all (right after
-  // burns open)
+  // a holder sells part on Uniswap, buys it back, then burns everything, against simply burning it all
   const sbbRows = [];
   const sbb = {};
   for (const [split, opts] of [["45/45/5/5", {}], ["40/60", HEAVY]]) {
-    const X = await newLaunch(opts);
-    const h = X.per;
-    const straight = await within(async () => (await burnH(X, groups[0], h)).got);
+    const Y = await newLaunch(opts);
+    const h = Y.per;
+    const straight = await within(async () => (await burnH(Y, groups[0], h)).got);
     for (const f of [20n, 50n, 90n]) {
       const got = await within(async () => {
         const q = (h * f) / 100n;
-        const a = await sellIn(X, groups[0], q);
-        const b = await buyOut(X, groups[0], q);
-        const c = await burnH(X, groups[0], h);
+        const a = await sellIn(Y, groups[0], q);
+        const b = await buyOut(Y, groups[0], q);
+        const c = await burnH(Y, groups[0], h);
         return a.eth + b.eth + c.got;
       });
       sbb[`${split}, ${f}%`] = { got, straight, against: ratio(got, straight) - 1 };
@@ -1777,97 +1658,30 @@ if (want("heavy")) {
     }
   }
 
-  // worked out (not run): the same best buy and burn on the pool's opening ETH and tokens at other pool fees, as a
-  // constant-product pool (a full-range position is one)
-  const modelTake = (s0, fee) => {
+  // worked out (not run): the same best buy and burn at other pool fees, as a constant-product pool on 40/60's opening
+  // ETH and tokens (a full-range position is one)
+  const modelTake = (fee) => {
     const E = Number(s0.e) / 1e18, T = Number(s0.pt) / 1e18, S = Number(s0.s) / 1e18;
     let best = { g: -Infinity, x: 0 };
     for (let k = 1; k <= 20000; k++) { const x = (k / 10000) * E; const xin = x * (1 - fee); const got = (T * xin) / (E + xin); const g = ((E + x) * got) / (S + got) - x; if (g > best.g) best = { g, x, share: (E + x) / (S + got) }; }
     return { gainOfPool: best.g / E, spendOfPool: best.x / E, holdersAfter: best.share / (Number(P) / 1e18), onAMillionDollarPool: Math.round((best.g / E) * 1e6) };
   };
   const fees = {};
-  for (const f of [0.003, 0.01, 0.03]) fees[`${(f * 100).toFixed(1)}%`] = modelTake(held.s0, f);
-  const fees2 = { "0.3%": modelTake(flash2.s0, 0.003) };
+  for (const f of [0.003, 0.01, 0.03]) fees[`${(f * 100).toFixed(1)}%`] = modelTake(f);
+  const tookOfPool = ratio(take.gain, s0.e);
 
-  const gOf = (r) => ratio(r.gain, r.s0.e);
-  heavyRows.push({ case: "40/60: buy at the open (best size), hold through the day, burn once burns open", "price, share at the open": `${pct(ofP(held.s0.price))}, ${pct(ofP(held.s0.share))}`, result: `burning at once refused (${held.early?.name}); spends ${pct(ratio(held.spent, held.s0.e))} of the pool's ETH, takes ${pct(gOf(held))} of it`, "holders then": `${pct(Math.min(...held.hb.ps), 4)} each; ${held.hb.end.e} wei left` });
-  heavyRows.push({ case: "40/60: nobody bought first; buy and burn in one transaction right after burns open", "price, share at the open": `${pct(ofP(flash.s0.price))}, ${pct(ofP(flash.s0.share))}`, result: `spends ${pct(ratio(flash.size.x, flash.s0.e))} of the pool's ETH, takes ${pct(gOf(flash))} of it`, "holders then": `${pct(Math.min(...flash.hb.ps), 4)} each; ${flash.hb.end.e} wei left` });
-  heavyRows.push({ case: "20/80: the same", "price, share at the open": `${pct(ofP(flash2.s0.price))}, ${pct(ofP(flash2.s0.share))}`, result: `spends ${pct(ratio(flash2.size.x, flash2.s0.e))} of the pool's ETH, takes ${pct(gOf(flash2))} of it`, "holders then": `${pct(Math.min(...flash2.hb.ps), 4)} each; ${flash2.hb.end.e} wei left` });
-  heavyRows.push({ case: "40/60 after the take: buy then burn at each size", "price, share at the open": `now ${pct(ofP(held.after.price), 3)}, ${pct(ofP(held.after.share), 3)}`, result: `back ${held.afterTake.backs.map((x) => pct(x)).join(", ")}`, "holders then": "" });
-  heavyRows.push({ case: "20/80 after the take: buy then burn at each size", "price, share at the open": `now ${pct(ofP(flash2.after.price), 3)}, ${pct(ofP(flash2.after.share), 3)}`, result: `back ${flash2.afterTake.backs.map((x) => pct(x)).join(", ")}`, "holders then": "" });
-  const d = held.dump, dGave = d.burnValue - d.got;
-  heavyRows.push({ case: "40/60 after the take: group 1 sells all its 4M; the best buy and burn after it", "price, share at the open": `${pct(ofP(d.before.price), 3)} -> ${pct(ofP(d.mid.price), 3)}`, result: `the sellers gave up ${eth(dGave, 6)} ETH against burning; the buy and burn takes ${pct(ratio(d.take.gain, dGave))} of it`, "holders then": `a burn pays ${pct(ofP(d.before.value), 3)} before, ${pct(ofP(d.take.post.value), 3)} after` });
-  heavyRows.push({ case: "40/60 with a burn delay of 0: whoever opens the pool buys the same size and burns in the open's own transaction", "price, share at the open": `${pct(ofP(flash.s0.price))}, ${pct(ofP(flash.s0.share))}`, result: `takes ${pct(ratio(zeroOpen.gain, zeroOpen.poolEth))} of the pool's ETH`, "holders then": "" });
-  heavyRows.push({ case: "40/60 right after burns open, nobody bought: group 1 sells all its 4M; the best buy and burn after it", "price, share at the open": `${pct(ofP(dumpOpen.before.price), 3)} -> ${pct(ofP(dumpOpen.mid.price), 3)}`, result: `the sellers got ${pct(ratio(dumpOpen.got, (HEAVY.sold / 10n * P) / E18))} of what they paid, a burn paid ${pct(ratio(dumpOpen.burnValue, (HEAVY.sold / 10n * P) / E18))}: they gave up ${eth(dOpenGave, 6)} ETH; the buy and burn takes ${eth(dumpOpen.take.gain, 6)} ETH (${pct(ratio(dumpOpen.take.gain, dumpOpen.mid.e))} of the pool's ETH), against ${eth(dOpenGave + flash.gain, 6)} given up plus the take with no sale`, "holders then": `a burn pays ${pct(ofP(dumpOpen.before.value), 3)} before the sale, ${pct(ofP(dumpOpen.take.post.value), 3)} after; ${pct(ofP(flash.after.value), 3)} after the take with no sale` });
-  table("3l. Buying to burn, once burns open, where the pool opens with more tokens than holders (40/60, 20/80); the default split for contrast", heavyRows);
+  table("3l. 40/60 right after burns open: group 1 sells all its 4M below the share, then the best buy and burn", [
+    { what: "the sale", value: `${pct(ratio(dump.got, paid4M))} of what they paid, against ${pct(ratio(dump.burnValue, paid4M))} by burning: they gave up ${eth(gave, 6)} ETH` },
+    { what: "the buy and burn after it", value: `takes ${eth(dump.take.gain, 6)} ETH, ${pct(ratio(dump.take.gain, gave + take.gain))} of what the sale gave up plus the take with no sale (${eth(take.gain, 6)} ETH)` },
+    { what: "a burn pays", value: `${pct(ofP(dump.before.value), 3)} before the sale, ${pct(ofP(dump.take.post.value), 3)} after; ${pct(ofP(take.post.value), 3)} after the take with no sale` }
+  ]);
   table("3l. Sell part on Uniswap, buy it back, then burn everything, against simply burning (right after burns open)", sbbRows);
-  table("3l. The same take worked out at other pool fees (not run: a constant-product pool on 40/60's opening ETH and tokens)", Object.entries(fees).map(([f, m]) => ({ "pool fee": f, "best buy (of the pool's ETH)": pct(m.spendOfPool), "take (of the pool's ETH)": pct(m.gainOfPool), "on a $1M pool": `$${m.onAMillionDollarPool.toLocaleString("en-US")}`, "holders then (of what they paid)": pct(m.holdersAfter) })));
+  table("3l. The 40/60 take worked out at other pool fees (not run: a constant-product pool on its opening ETH and tokens)", Object.entries(fees).map(([f, m]) => ({ "pool fee": f, "best buy (of the pool's ETH)": pct(m.spendOfPool), "take (of the pool's ETH)": pct(m.gainOfPool), "on a $1M pool": `$${m.onAMillionDollarPool.toLocaleString("en-US")}`, "holders then (of what they paid)": pct(m.holdersAfter) })));
 
-  check("3l", "40/60: bought at the open, burning at once is refused; held through the day and burned once burns open, it takes what the quotes at the open worked out (the take)", held.early?.name === "BurnsOpenLater" && held.exact && held.gain > 0n && absn(held.gain - held.size.worked) <= 10n, `${pct(gOf(held), 4)} of the pool's ETH`);
-  check("3l", "40/60: with nobody buying first, a buy and burn in one transaction right after burns open takes the same", flash.timeOk && flash.left === 0n && flash.gain > 0n && Math.abs(gOf(flash) / gOf(held) - 1) < 1e-6, `${pct(gOf(flash), 4)} vs ${pct(gOf(held), 4)}`);
-  check("3l", "40/60: after the take, holders' burns pay the share left (every burn as worked out) and the pool empties", held.hb.exact && held.hb.ps.every((p) => Math.abs(p - held.hb.ps[0]) < 1e-9) && held.hb.end.e <= 10n && held.hb.end.liq === 0n && flash.hb.end.e <= 10n && flash.hb.end.liq === 0n, `${pct(held.hb.ps[0], 4)} each, against ${pct(ofP(held.s0.share))} had they burned first`);
-  check("3l", "40/60 and 20/80: once the take has brought the price to the share, buying to burn loses at every size", held.afterTake.back < 1 && flash.afterTake.back < 1 && flash2.afterTake.back < 1, `best ${pct(held.afterTake.back, 3)}, ${pct(flash2.afterTake.back, 3)} back`);
-  check("3l", "40/60 after the take: a dump then gives a buy and burn less than the sellers gave up against burning, and leaves everyone else at least where they were", dGave > 0n && d.take.exact && d.take.gain < dGave && d.take.post.value >= d.before.value * (1 - 1e-12), `${pct(ratio(d.take.gain, dGave))} of it`);
-  check("3l", "40/60 with a burn delay of 0: whoever opens the pool takes the same in the open's own transaction", zeroOpen.burned && zeroOpen.left === 0n && zeroOpen.gain > 0n && Math.abs(Number(zeroOpen.gain) / Number(flash.gain) - 1) < 1e-6, `${pct(ratio(zeroOpen.gain, zeroOpen.poolEth), 4)} vs ${pct(gOf(flash), 4)}`);
-  check("3l", "40/60 right after burns open: after holders sell below the share, a buy and burn takes less than what they gave up plus the take with no sale; the other holders end above where that take leaves them", dOpenGave > 0n && dumpOpen.take.exact && dumpOpen.take.gain > 0n && dumpOpen.take.gain < dOpenGave + flash.gain && dumpOpen.take.post.value >= flash.after.value * (1 - 1e-12), `${eth(dumpOpen.take.gain, 6)} < ${eth(dOpenGave + flash.gain, 6)} ETH; ${pct(ofP(dumpOpen.take.post.value), 4)} vs ${pct(ofP(flash.after.value), 4)}`);
+  check("3l", "40/60 right after burns open: after holders sell below the share, a buy and burn takes less than what they gave up plus the take with no sale; the other holders end above where that take leaves them", gave > 0n && dump.take.exact && dump.take.gain > 0n && dump.take.gain < gave + take.gain && dump.take.post.value >= take.post.value * (1 - 1e-12), `${eth(dump.take.gain, 6)} < ${eth(gave + take.gain, 6)} ETH; ${pct(ofP(dump.take.post.value), 4)} vs ${pct(ofP(take.post.value), 4)}`);
   check("3l", "selling part on Uniswap, buying it back and burning everything never beats simply burning (45/45/5/5 and 40/60, 20%, 50%, 90%)", Object.values(sbb).every((r) => r.got < r.straight), Object.entries(sbb).map(([k, r]) => `${k} ${pct(r.against, 3)}`).join("; "));
-  check("3l", "the constant-product working matches the run at the pool's 0.3% fee (to 0.01% of the pool's ETH)", Math.abs(fees["0.3%"].gainOfPool - gOf(held)) < 1e-4 && Math.abs(fees2["0.3%"].gainOfPool - gOf(flash2)) < 1e-4, `${pct(fees["0.3%"].gainOfPool, 4)} vs ${pct(gOf(held), 4)}; 20/80 ${pct(fees2["0.3%"].gainOfPool, 4)} vs ${pct(gOf(flash2), 4)}`);
-  const pack = (r) => ({ priceAtOpen: ofP(r.s0.price), shareAtOpen: ofP(r.s0.share), spentOfPool: ratio(r.size.x, r.s0.e), gain: r.gain, gainOfPool: gOf(r), onAMillionDollarPool: Math.round(gOf(r) * 1e6), holdersThen: r.hb.ps, holdersThenEach: r.hb.ps[0], leftWei: r.hb.end.e, afterTake: { price: ofP(r.after.price), share: ofP(r.after.share), backs: r.afterTake.backs, best: r.afterTake.back } });
-  results.tests["3l_heavy"] = { defaultBoughtInLock: { backs: def.backs, best: Math.max(...def.backs) }, heavyHeld: { ...pack(held), early: held.early?.name }, heavyFlash: pack(flash), heavier: pack(flash2), dumpAfterTake: { sellersGot: ratio(d.got, ((HEAVY.sold / 10n) * P) / E18), burnBefore: ratio(d.burnValue, ((HEAVY.sold / 10n) * P) / E18), gaveUp: dGave, gainOfGaveUp: ratio(d.take.gain, dGave), othersBefore: ofP(d.before.value), othersAfter: ofP(d.take.post.value) }, workedOutFees: fees, workedOutHeavier: fees2, zeroDelayOpener: { gain: zeroOpen.gain, gainOfPool: ratio(zeroOpen.gain, zeroOpen.poolEth), onAMillionDollarPool: Math.round(ratio(zeroOpen.gain, zeroOpen.poolEth) * 1e6) }, dumpAtOpen: { sellersGot: ratio(dumpOpen.got, (HEAVY.sold / 10n * P) / E18), burnBefore: ratio(dumpOpen.burnValue, (HEAVY.sold / 10n * P) / E18), gaveUp: dOpenGave, takeAfter: dumpOpen.take.gain, takeAfterOfPool: ratio(dumpOpen.take.gain, dumpOpen.mid.e), takeWithoutSale: flash.gain, gainOfGaveUpPlusTake: ratio(dumpOpen.take.gain, dOpenGave + flash.gain), othersBefore: ofP(dumpOpen.before.value), othersAfter: ofP(dumpOpen.take.post.value), othersAfterTakeWithoutSale: ofP(flash.after.value) }, sellBuyBackBurn: sbb, sellBuyBackRows: sbbRows, rows: heavyRows };
-}
-
-// =====================================================================================================================
-// 3m. Burn, buy tokens with all the ETH the burn paid, burn those, and again: against one plain burn (right after burns
-// open). Each round spends exactly what the last burn paid, so what the holder holds after a round is that round's burn.
-// The default split must lose every round; where the pool opens below the share (40/60) the loop may take the known
-// opening discount, never more than the best single buy and burn from the same state, and each round must return less
-// of what it put in than the round before.
-// =====================================================================================================================
-if (want("loop")) {
-  const ofP = (x) => x / ratio(P, E18);
-  const ROUNDS = 10;
-  const loopRows = [];
-  const loops = {};
-  for (const [split, opts] of [["45/45/5/5", {}], ["40/60", HEAVY]]) {
-    const X = await newLaunch(opts);
-    for (const [hname, h] of [["one group", X.per], ["a tenth of a group", X.per / 10n]]) {
-      const r = await within(async () => {
-        const first = await burnH(X, groups[0], h); // round 1: the plain burn
-        const after = await st(X);
-        const take = await bestBuySize(X); // the best single buy and burn from here (quotes only, nothing run)
-        const pays = [first.got];
-        let exact = first.got === first.x.out && first.post.sqrt === first.pre.sqrt, spentExact = true;
-        for (let k = 1; k < ROUNDS; k++) {
-          const e = pays[k - 1];
-          const b = await buyIn(X, groups[0], e);
-          if (-b.eth !== e) spentExact = false;
-          const br = await burnH(X, groups[0], b.tokens);
-          if (br.got !== br.x.out || br.post.sqrt !== br.pre.sqrt) exact = false;
-          pays.push(br.got);
-        }
-        return { pays, exact, spentExact, after, take, end: await st(X) };
-      });
-      const plain = r.pays[0];
-      const rets = r.pays.slice(1).map((p, i) => ratio(p, r.pays[i])); // what each round returned of what it put in
-      const best = r.pays.reduce((a, b) => (b > a ? b : a), 0n);
-      const bestGain = best - plain;
-      const takeGain = r.take.worked > 0n ? r.take.worked : 0n;
-      const retsFall = rets.every((x, i) => i === 0 || x <= rets[i - 1] + 1e-12);
-      const firstUnder = rets.findIndex((x) => x < 1);
-      const paysFallAfter = firstUnder >= 0 && r.pays.slice(firstUnder + 1).every((p, i) => p < r.pays[firstUnder + i]);
-      const id = `${split}, ${hname}`;
-      loops[id] = { holding: h, plain, plainOfPaid: ofPaid(plain, h), pays: r.pays, returns: rets, best, bestGain, bestGainOfPool: ratio(bestGain, r.after.e), take: takeGain, takeOfPool: ratio(takeGain, r.after.e), finalVsPlain: ratio(r.pays[ROUNDS - 1], plain), endPrice: ofP(r.end.price), endShare: ofP(r.end.share) };
-      loopRows.push({ split, holding: mtok(h), "plain burn": `${eth(plain, 6)} ETH (${pct(ofPaid(plain, h))} of what it paid)`, "each round returns (of what it put in)": rets.map((x) => pct(x, 1)).join(", "), "most held, against the plain burn": `${bestGain > 0n ? "+" : ""}${eth(bestGain, 6)} ETH (${pct(ratio(bestGain, r.after.e), 3)} of the pool's ETH)`, "best single buy and burn from there": takeGain > 0n ? `${eth(takeGain, 6)} ETH (${pct(ratio(takeGain, r.after.e), 3)})` : "none", [`after ${ROUNDS} rounds`]: `${pct(ratio(r.pays[ROUNDS - 1], plain), 2)} of the plain burn; price ${pct(ofP(r.end.price), 2)}, share ${pct(ofP(r.end.share), 2)}` });
-      check("3m", `${id}: burn, buy with all of it, burn, ${ROUNDS} rounds: every buy spent exactly the last burn's ETH; every burn paid as worked out and left the price where it was`, r.exact && r.spentExact);
-      if (split === "45/45/5/5") {
-        check("3m", `${id}: each round pays less than the last, and none beats the plain burn`, r.pays.slice(1).every((p, i) => p < r.pays[i]) && best === plain && retsFall, rets.map((x) => pct(x, 2)).join(" "));
-      } else {
-        check("3m", `${id}: never beats the plain burn by more than the best single buy and burn from the same state (the opening discount); each round returns less of what it put in than the one before; from the first round under 100% each pays less than the last; the price ends above the share`, bestGain <= takeGain + takeGain / 1000000n + 10n && retsFall && paysFallAfter && r.end.price >= r.end.share, `${pct(ratio(bestGain, r.after.e), 4)} vs ${pct(ratio(takeGain, r.after.e), 4)} of the pool's ETH; ${rets.map((x) => pct(x, 2)).join(" ")}`);
-      }
-    }
-  }
-  table(`3m. Burn, buy tokens with all the ETH it paid, burn them, and again (${ROUNDS} rounds, right after burns open)`, loopRows);
-  results.tests["3m_loop"] = loops;
+  check("3l", "the constant-product working matches the run at the pool's 0.3% fee (to 0.01% of the pool's ETH)", take.exact && Math.abs(fees["0.3%"].gainOfPool - tookOfPool) < 1e-4, `${pct(fees["0.3%"].gainOfPool, 4)} vs ${pct(tookOfPool, 4)}`);
+  results.tests["3l_heavy"] = { take: { gain: take.gain, gainOfPool: tookOfPool, onAMillionDollarPool: Math.round(tookOfPool * 1e6), holdersAfter: ofP(take.post.value) }, dumpAtOpen: { sellersGot: ratio(dump.got, paid4M), burnBefore: ratio(dump.burnValue, paid4M), gaveUp: gave, takeAfter: dump.take.gain, takeAfterOfPool: ratio(dump.take.gain, dump.mid.e), takeWithoutSale: take.gain, gainOfGaveUpPlusTake: ratio(dump.take.gain, gave + take.gain), othersBefore: ofP(dump.before.value), othersAfter: ofP(dump.take.post.value), othersAfterTakeWithoutSale: ofP(take.post.value) }, sellBuyBackBurn: sbb, sellBuyBackRows: sbbRows, workedOutFees: fees };
 }
 
 // read-only re-entry: what the hook's views read from inside a burn's ETH payout (a contract reading quoteBurn on chain

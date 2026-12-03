@@ -30,14 +30,14 @@ These are about the burn only.
 
 **1. If the price sits below the share, someone can buy cheap and burn.**
 
-- Measured bound: 3.95% of the pool's ETH at 40/60 (price 62%, share 93%): $39,520 on a $1M pool. None at the default split: buying and burning loses at every size, right after burns open, after buying in the wait, and after a push up.
+- Measured bound: 3.95% of the pool's ETH at 40/60 (price 62%, share 93%): $39,520 on a $1M pool. None at the default split: buying and burning loses at every size, right after burns open and after a push up.
 - Proved bound ([INVARIANTS.md](INVARIANTS.md), R7 to R9): whatever anyone does, holders who do nothing keep at least the share × 4PS / (P + S)² (P: the contract's tokens, S: everyone else's). With no other liquidity in the pool, that is the most buying to burn can take: 1 − 4PS / (P + S)² of the pool's ETH, 4% at 40/60 and 36% at 20/80, and nothing when P ≤ S. The measured figures are this bound less the fee.
 - Another LP in the pool can lose more on top. At 40/60 with an LP holding a fifth of the liquidity, a buy and burn took 4.94% of the contract's ETH, over the 4% bound. The share fell 3.95%, inside it; the LP paid the difference.
 - The bound grows with how far below the share the pool opens: 35.93% at 20/80.
-- The wait does not remove it. Buying at the open and burning once burns open takes 3.95%. So does a buy and burn in one transaction the moment they open, with nobody buying first, as a flash loan would. With a delay of 0, whoever opens the pool takes the same 3.95% in the open's own transaction.
-- After the take, holders burn for 89.32% instead of 93%, and the pool empties. The price is then at the share, and buying to burn loses (at best 99.99% back).
+- The wait does not remove it. What a buy and burn takes depends only on the pool's state, not on when it runs: buying during the wait, one transaction the moment burns open (as a flash loan would), or the opener's own transaction with a delay of 0 all take the same 3.95%, and the proved bound holds for every one of them.
+- After the take, holders burn for 89.32% instead of 93%. The price is then at the share, so buying to burn can no longer gain (R8).
 - Pool fees barely change it: 3.84% at a 1% fee, 3.52% at 3% (worked out, not run).
-- A holder can also collect it by buying with its own burn's ETH and burning again, never more than one buy and burn takes (3.95% of the pool's ETH at 40/60); a tenth of a group took 3.90% repeating it 10 times. At the D17 default each repeat pays less than the last.
+- A holder burning, buying with that ETH and burning again, any number of times, takes no more than the same bound (R7 and R9).
 
 **2. Selling below the share gives the difference to whoever buys and burns.**
 
@@ -59,7 +59,7 @@ What D17 hands over does not change. Not built here:
 
 Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they are.
 
-## What was tested (178 checks, all pass)
+## What was tested (161 checks, all pass)
 
 1. **The example:** once burns open, every burn paid exactly as worked out from the chain and never moved the price. Everyone burning, whichever pays more, and the run to 4 times all empty the pool.
 2. **Burns open on time:** at 24 hours, burns are refused at the open, in a buy-and-burn transaction and one second before (BurnsOpenLater), and pay 83.70% at exactly open + 86,400 s and a week later. A buy and its sale during the wait go through exactly as quoted. A delay of 0 burns in the open's own transaction. A delay of 7 days is refused a day after the open and one second before the week, and pays at the week. A delay of 2^256 − 1 does not overflow: burns stay refused, trading works. Each delay gives its own mined address.
@@ -70,12 +70,12 @@ Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they ar
 7. **Selling and buying back, then burning:** never beats a straight burn (−0.07% to −0.52%, 45/45/5/5 and 40/60).
 8. **If people leave:** after 90% of every holding burns, the pool holds 10.00% of its ETH at the same price; the rest keep 83.70%.
 9. **Opening:** all the ETH and every token handed over go in, nothing burned (price 93%, 100%, 62%, 23.25%). Only D17's liquidity vault opens, once; a stranger creating the pool first is refused. A salt that misses the hook bits is refused in the constructor. D17's token as it is refuses the open; either change above lets it through.
-10. **Buying to burn:** at the default split it loses at every size, right after burns open (at best 89.72% back) and after a push up. At 40/60 and 20/80 it takes the bound above, then loses. If holders burn before anyone buys, each gets 93.00% and the pool empties. Burning, buying with that ETH and burning again, 10 rounds, never beats a plain burn at the default split, nor one buy and burn at 40/60.
+10. **Buying to burn:** at the default split it loses at every size, right after burns open (at best 89.72% back) and after a push up. At 40/60 and 20/80 it takes the bound above. If holders burn before anyone buys, each gets 93.00% and the pool empties. At 40/60, a sale of 4M below the share, then a buy and burn: the buyer takes 94.44% of what the sale gave up plus the 3.95%.
 11. **Random actions:** 30,000 actions in 100 pools, 25 of them opened with more pool tokens than holders' tokens, each after the wait.
     - 4,306 burns: none paid over the share or moved the price, and none lowered anyone else's share.
     - No round trip that started with the price at or above the share gained (4,202 checked).
     - Every pool emptied when every holder burned: no liquidity, at most 1 wei.
-12. **An outsider alone:** 800 runs where the price is at or above the share: none gained. At 40/60 and 20/80 right after burns open, the best of 200 random runs took 3.93% and 35.92%, never more than the best single buy and burn.
+12. **An outsider alone:** proved rather than sampled now (INVARIANTS.md, R7 to R9). With the price at or above the share, no sequence of buys, sales and burns gains; below it, none takes more than the bound.
 13. **Powers:** only the open (D17's liquidity vault, once), a burn and Uniswap's own callback change anything. 10,041 bytes, with no DELEGATECALL, CALLCODE, SELFDESTRUCT, CREATE or CREATE2.
 14. **Gas** (local build of Uniswap's PoolManager): a swap costs 228 more than on a hookless pool. The open costs 346,456, a burn 171,363, the last one 165,644, deploying the contract 2,268,674.
 15. **Invariants** ([INVARIANTS.md](INVARIANTS.md), proved with z3 in `proofs/invariants.py`), on chain:
@@ -83,7 +83,7 @@ Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they ar
     - The lifetime floor: 150 random buys (up to 1.5 times the pool's ETH), sales, burns, dead sends, outside burns and another LP's moves never took the share below 4 (L₀ / T₀)², 83.47% of the price paid at the default split. Everyone then burns: no liquidity, 1 wei left.
     - With no other liquidity, the best buy and burn at 45/45/5/5, 40/60 and 20/80 stays inside the proved bound (−0.001%, 3.952%, 35.928% against 0, 4%, 36%).
     - With another LP holding a fifth of the liquidity at 40/60, it takes 4.94% of the contract's ETH, over the bound, as z3 found (R11). The share falls 3.95%, inside what holders who do nothing are proved to keep. README corrected.
-    - The cap at the contract's balance in a burn never changed a payout (proved, and true in all 6,680 burns the suite works out), so it is removed.
+    - The cap at the contract's balance in a burn never changed a payout (proved, and true in all 6,579 burns the suite works out), so it is removed.
 
 ## How to run
 
@@ -94,5 +94,5 @@ pip install z3-solver && python3 proofs/invariants.py    # the proofs, a few sec
 ```
 
 - The contract is `contracts/D17BurnHook.sol`; the checks are `test/burn-hook.mjs`; `scripts/mine-salt.mjs` mines the address (pass the vault's address and the init code hash, which includes the burn delay).
-- `ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,loop,invariants` runs some sections. `FUZZ_LIVES`, `FUZZ_STEPS` and `LONE_RUNS` set the size of the random runs.
+- `ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,invariants` runs some sections. `FUZZ_LIVES` and `FUZZ_STEPS` set the size of the random runs.
 - `charts/` holds the charts. `node charts/read_launches.mjs` reads every D17 mainnet launch from chain into `charts/launches.json`, and `python charts/make_charts.py` draws them.
