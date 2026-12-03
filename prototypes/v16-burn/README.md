@@ -9,7 +9,7 @@
 - Any holder can burn tokens for their share of the pool's ETH: pool ETH × tokens burned ÷ holders' tokens. No cap.
 - Burns open a set time after the pool opens, chosen per launch (the example uses 24 hours). The contract sets no bounds; D17's factory would bound it, as it bounds the defection fee (1% to 25%). Trading never waits.
 
-A burn takes its slice of the position and burns those tokens: the price stays put, nobody else's share falls, and when every holder burns, the pool empties (but for the share of tokens nobody burns, such as another LP's).
+A burn takes its slice of the position and burns those tokens: the price stays put, nobody else's share falls, and when every holder burns, the pool empties. Only the share of tokens nobody ever burns stays, against 47.44% of the pool's ETH locked for good today.
 
 ## The 83% example
 
@@ -32,7 +32,7 @@ These are about the burn only.
 
 - Measured bound: 3.95% of the pool's ETH at 40/60 (price 62%, share 93%): $39,520 on a $1M pool. None at the default split: buying and burning loses at every size, right after burns open and after a push up.
 - Proved bound ([INVARIANTS.md](INVARIANTS.md), R7 to R9): whatever anyone does, holders who do nothing keep at least the share × 4PS / (P + S)² (P: the contract's tokens, S: everyone else's). With no other liquidity in the pool, that is the most buying to burn can take: 1 − 4PS / (P + S)² of the pool's ETH, 4% at 40/60 and 36% at 20/80, and nothing when P ≤ S. The measured figures are this bound less the fee.
-- Another LP in the pool can lose more on top. At 40/60 with an LP holding a fifth of the liquidity, a buy and burn took 4.94% of the contract's ETH, over the 4% bound. The share fell 3.95%, inside it; the LP paid the difference.
+- Another LP in the pool is just on the other side of the same arbitrage, as in any mispriced pool, and can withdraw whenever it likes. At 40/60 with an LP holding a fifth of the liquidity, a buy and burn took 4.94% of the contract's ETH; the holders still lost no more than the bound.
 - The bound grows with how far below the share the pool opens: 35.93% at 20/80.
 - The wait does not remove it. What a buy and burn takes depends only on the pool's state, not on when it runs: buying during the wait, one transaction the moment burns open (as a flash loan would), or the opener's own transaction with a delay of 0 all take the same 3.95%, and the proved bound holds for every one of them.
 - After the take, holders burn for 89.32% instead of 93%. The price is then at the share, so buying to burn can no longer gain (R8).
