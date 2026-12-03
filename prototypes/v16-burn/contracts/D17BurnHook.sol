@@ -47,8 +47,11 @@ interface IWETHWithdraw {
 /// block. The contract sets no bounds on the delay (0 opens burns at once); D17's factory would set the allowed range.
 ///
 /// A burn takes amount / S of the position with it and burns those tokens, so the price stays where it was and no other
-/// holder's share falls. When every holder burns, the pool empties. The one exception: a burn worth under 1 wei pays 0,
-/// and the wei Uniswap's rounding keeps from its slice can leave the pool 1 wei short.
+/// holder's share falls. When every holder burns, the pool empties. Uniswap rounds every amount down, so a burn can pay
+/// a little under E x amount / S: under 2 wei plus E / S (one token unit's share, far under 1 wei at D17's scale), 0 if
+/// that leaves nothing; and when it pays 0, the other holders can end at most 1 wei short in total. Token units
+/// Uniswap's rounding keeps in its PoolManager still count as holders' tokens, so the pool empties to at most their
+/// share plus 1 wei. Statements and machine-checked proofs: INVARIANTS.md.
 ///
 /// Its address carries only Uniswap's before-initialize bit: no swap, liquidity, donate or return-delta bits, so
 /// Uniswap never calls it during a trade. Uniswap skips a hook's own calls into the PoolManager, so the open is the
@@ -234,9 +237,8 @@ contract D17BurnHook is IUnlockCallback {
     // ------------------------------------------------------------------------------------------------------------
 
     /// @notice The pool's ETH: the position's ETH at the current price, its uncollected ETH fees, and ETH held here.
-    function poolEth() public view returns (uint256) {
-        Position memory p = _position();
-        return p.amount0 + p.fees0 + address(this).balance;
+    function poolEth() public view returns (uint256 e) {
+        (e,) = _counts(_position());
     }
 
     /// @notice The pool's tokens: the position's tokens at the current price, its uncollected token fees, and tokens
@@ -247,8 +249,8 @@ contract D17BurnHook is IUnlockCallback {
     }
 
     /// @notice Holders' tokens: everything not at the dead address and not the pool's.
-    function holders() public view returns (uint256) {
-        return token.totalSupply() - token.balanceOf(DEAD) - poolTokens();
+    function holders() public view returns (uint256 s) {
+        (, s) = _counts(_position());
     }
 
     /// @notice Whether the pool has been opened.
@@ -267,11 +269,11 @@ contract D17BurnHook is IUnlockCallback {
     }
 
     /// @notice What a burn of `amount` pays now, or would once burns open: E x amount / S, rounded down (a burn may pay
-    /// up to 2 wei less when Uniswap's rounding would otherwise lower another holder's share).
+    /// less, by under 2 wei plus E / S, when Uniswap's rounding would otherwise lower another holder's share).
     function quoteBurn(uint256 amount) external view returns (uint256) {
-        uint256 s = holders();
+        (uint256 e, uint256 s) = _counts(_position());
         if (s == 0 || openedAt == 0) return 0;
-        return FullMath.mulDiv(poolEth(), amount, s);
+        return FullMath.mulDiv(e, amount, s);
     }
 
     /// @notice The position's liquidity, its amounts at the current price and its uncollected fees.
@@ -325,8 +327,7 @@ contract D17BurnHook is IUnlockCallback {
         returns (uint256 out, uint128 removed, uint256 poolTokensBurned)
     {
         Position memory p = _position();
-        uint256 e = p.amount0 + p.fees0 + address(this).balance;
-        uint256 s = token.totalSupply() - token.balanceOf(DEAD) - (p.amount1 + p.fees1 + token.balanceOf(address(this)));
+        (uint256 e, uint256 s) = _counts(p);
         if (amount > s) revert MoreThanHolders();
 
         // The share, and amount / S of the position (rounded up) with all its uncollected fees. A rest worth less than
@@ -358,14 +359,19 @@ contract D17BurnHook is IUnlockCallback {
         poolTokensBurned = held - amount;
 
         // Pay the share, but never so much that Uniswap's rounding lowers anyone else's share: (E left) / (S left) stays
-        // at least E / S. Only a burn worth under 1 wei, which pays 0, can leave it 1 wei short (Uniswap keeps that wei).
+        // at least E / S, or at most 1 wei short in total when this pays 0. The hook always holds what is owed (C1).
         (uint256 left0, uint256 left1) = _amounts(p.liquidity - removed, p.sqrtPriceX96, p.tick);
         uint256 eLeft = left0 + address(this).balance;
         uint256 sLeft = token.totalSupply() - token.balanceOf(DEAD) - left1;
         uint256 keep = FullMath.mulDivRoundingUp(e, sLeft, s);
-        out = owed;
-        if (eLeft < keep + out) out = eLeft > keep ? eLeft - keep : 0;
-        if (out > address(this).balance) out = address(this).balance;
+        out = eLeft > keep ? eLeft - keep : 0;
+        if (out > owed) out = owed;
+    }
+
+    /// @dev E (the pool's ETH) and S (holders' tokens) for the position `p` as it is now.
+    function _counts(Position memory p) private view returns (uint256 e, uint256 s) {
+        e = p.amount0 + p.fees0 + address(this).balance;
+        s = token.totalSupply() - token.balanceOf(DEAD) - (p.amount1 + p.fees1 + token.balanceOf(address(this)));
     }
 
     function _position() private view returns (Position memory p) {

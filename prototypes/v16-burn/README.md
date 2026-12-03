@@ -31,6 +31,7 @@ These are about the burn only.
 **1. If the price sits below the share, someone can buy cheap and burn.**
 
 - Measured bound: 3.95% of the pool's ETH at 40/60 (price 62%, share 93%): $39,520 on a $1M pool. None at the default split: buying and burning loses at every size, right after burns open, after buying in the wait, and after a push up.
+- Proved bound ([INVARIANTS.md](INVARIANTS.md), R7 and R8): whatever anyone does, buying to burn takes at most 1 − 4PS / (P + S)² of the pool's ETH (P: pool tokens, S: holders' tokens), and nothing when P ≤ S. That is 4% at 40/60 and 36% at 20/80; the measured figures are this bound less the fee.
 - The bound grows with how far below the share the pool opens: 35.93% at 20/80.
 - The wait does not remove it. Buying at the open and burning once burns open takes 3.95%. So does a buy and burn in one transaction the moment they open, with nobody buying first, as a flash loan would. With a delay of 0, whoever opens the pool takes the same 3.95% in the open's own transaction.
 - After the take, holders burn for 89.32% instead of 93%, and the pool empties. The price is then at the share, and buying to burn loses (at best 99.99% back).
@@ -49,7 +50,7 @@ What D17 hands over does not change. Not built here:
 
 - **Deploying the contract.** Its address's last 14 bits must be 0x2000 (before-initialize only). The vault deploys it with CREATE2 when it opens the pool, so it never takes the contract's address from its caller: the salt, mined against the vault's address (`scripts/mine-salt.mjs`), is an argument to `createOfficialPool`, and a wrong one fails Uniswap's address check in the constructor (tested). The other route: D17's launch factory deploys it the same way once the vault exists, and gives the vault its address once.
 - **The burn delay.** A constructor argument, so part of the address. It is part of the launch config and its rules hash, like the defection fee, so a Locker checks it before committing. D17's factory would check it is in its range.
-- **D17's liquidity vault.** Where it makes the V2 pair today, in one transaction: it deploys the contract, marks the pool created (trading counts as open), sends the contract the pool's WETH and tokens, and opens the pool. It needs Uniswap's PoolManager address and the contract's creation code: 12,923 bytes, which brings D17's vault factory (it holds the vault's code) to about 23,700 of the 24,576 bytes a contract may hold. The contract needs Solidity 0.8.26 and a cancun build (transient storage); D17 builds with 0.8.24 for shanghai, and under 0.8.24 the creation code is 14,190 bytes, which takes the factory past that limit.
+- **D17's liquidity vault.** Where it makes the V2 pair today, in one transaction: it deploys the contract, marks the pool created (trading counts as open), sends the contract the pool's WETH and tokens, and opens the pool. It needs Uniswap's PoolManager address and the contract's creation code: 12,732 bytes, which brings D17's vault factory (it holds the vault's code) to about 23,510 of the 24,576 bytes a contract may hold. The contract needs a cancun build (transient storage); D17 builds with 0.8.24 for shanghai. Under 0.8.24 for cancun the creation code is 13,784 bytes, which brings the factory to about 24,560: at the limit, too close to rely on. Without the convenience views `position`, `poolKey` and `opened` it is 13,575 bytes (about 24,350).
 - **D17's launch contract.** Its pool-created mark refuses a zero LP amount. Either the vault works out the position's liquidity first, or that check goes.
 - **D17's token.** No change if trading counts as open first. Kept in D17's order, the token refuses the open (tested). The other route lets two moves through before trading opens: the vault to the contract, and the contract into Uniswap's PoolManager.
 - **Reading the pool.** D17's site and indexers take the contract's address only from D17's own record, never from a pool key or a link (anyone can deploy a copy for the same token), and the pool from its pool key. The token's V2-pair lookup would name a stranger's pair, or none.
@@ -57,7 +58,7 @@ What D17 hands over does not change. Not built here:
 
 Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they are.
 
-## What was tested (168 checks, all pass)
+## What was tested (177 checks, all pass)
 
 1. **The example:** once burns open, every burn paid exactly as worked out from the chain and never moved the price. Everyone burning, whichever pays more, and the run to 4 times all empty the pool.
 2. **Burns open on time:** at 24 hours, burns are refused at the open, in a buy-and-burn transaction and one second before (BurnsOpenLater), and pay 83.70% at exactly open + 86,400 s and a week later. A buy and its sale during the wait go through exactly as quoted. A delay of 0 burns in the open's own transaction. A delay of 7 days is refused a day after the open and one second before the week, and pays at the week. A delay of 2^256 − 1 does not overflow: burns stay refused, trading works. Each delay gives its own mined address.
@@ -74,16 +75,22 @@ Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they ar
     - No round trip that started with the price at or above the share gained (4,202 checked).
     - Every pool emptied when every holder burned: no liquidity, at most 1 wei.
 12. **An outsider alone:** 800 runs where the price is at or above the share: none gained. At 40/60 and 20/80 right after burns open, the best of 200 random runs took 3.93% and 35.92%, never more than the best single buy and burn.
-13. **Powers:** only the open (D17's liquidity vault, once), a burn and Uniswap's own callback change anything. 10,239 bytes, with no DELEGATECALL, CALLCODE, SELFDESTRUCT, CREATE or CREATE2.
-14. **Gas** (local build of Uniswap's PoolManager): a swap costs 228 more than on a hookless pool. The open costs 346,456, a burn 171,274, the last one 165,572, deploying the contract 2,311,854.
+13. **Powers:** only the open (D17's liquidity vault, once), a burn and Uniswap's own callback change anything. 10,041 bytes, with no DELEGATECALL, CALLCODE, SELFDESTRUCT, CREATE or CREATE2.
+14. **Gas** (local build of Uniswap's PoolManager): a swap costs 228 more than on a hookless pool. The open costs 346,456, a burn 171,363, the last one 165,644, deploying the contract 2,268,674.
+15. **Invariants** ([INVARIANTS.md](INVARIANTS.md), proved with z3 in `proofs/invariants.py`), on chain:
+    - The two comments z3 refuted, reproduced: with 929 wei of pool ETH per token unit a burn pays 931 wei under its share (the comment said at most 2); with 0.558 wei per unit a burn owed 1 wei pays 0. Neither can happen at D17's scale, where the first needs over 1 ETH of pool ETH per whole token. Comments corrected.
+    - The lifetime floor: 150 random buys (up to 1.5 times the pool's ETH), sales, burns, dead sends, outside burns and another LP's moves never took the share below 4 (L₀ / T₀)², 83.47% of the price paid at the default split. Everyone then burns: no liquidity, 1 wei left.
+    - The best buy and burn at 45/45/5/5, 40/60 and 20/80 stays inside the proved bound (−0.001%, 3.952%, 35.928% against 0, 4%, 36%).
+    - The cap at the contract's balance in a burn never changed a payout (proved, and true in all 6,094 burns the suite works out), so it is removed.
 
 ## How to run
 
 ```
 npm install
-npm test    # about 2 minutes; prints every table and writes results.json
+npm test    # about 3 minutes; prints every table and writes results.json
+pip install z3-solver && python3 proofs/invariants.py    # the proofs, a few seconds
 ```
 
 - The contract is `contracts/D17BurnHook.sol`; the checks are `test/burn-hook.mjs`; `scripts/mine-salt.mjs` mines the address (pass the vault's address and the init code hash, which includes the burn delay).
-- `ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,loop` runs some sections. `FUZZ_LIVES`, `FUZZ_STEPS` and `LONE_RUNS` set the size of the random runs.
+- `ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,loop,invariants` runs some sections. `FUZZ_LIVES`, `FUZZ_STEPS` and `LONE_RUNS` set the size of the random runs.
 - `charts/` holds the charts. `node charts/read_launches.mjs` reads every D17 mainnet launch from chain into `charts/launches.json`, and `python charts/make_charts.py` draws them.

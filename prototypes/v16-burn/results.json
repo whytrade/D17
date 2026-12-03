@@ -33,151 +33,157 @@
       "d17Burned": "3150000000000000000000000"
     },
     "saltTries": [
-      11288,
-      26279,
-      30346,
-      23463,
-      1545,
-      18972,
-      8947,
-      30228,
-      5525,
-      38411,
-      28507,
-      3864,
-      24840,
-      22958,
-      7120,
-      14604,
-      2390,
-      8379,
-      13500,
-      11144,
-      5380,
-      7161,
-      14925,
-      34286,
-      26722,
-      906,
-      4696,
-      12064,
-      54300,
-      2681,
-      14401,
-      6304,
-      7752,
-      546,
-      27204,
-      18157,
-      11187,
-      14026,
-      4999,
-      4390,
-      1084,
-      1073,
-      803,
-      8783,
-      4097,
-      412,
-      30182,
-      3759,
-      13044,
-      418,
-      19222,
-      10472,
-      25871,
-      32803,
-      7298,
-      13244,
-      19230,
-      8106,
-      1648,
-      11830,
-      3428,
-      8624,
-      2934,
-      9373,
-      6586,
-      5984,
-      17079,
-      17374,
-      10414,
-      23322,
-      35265,
-      2669,
-      38350,
-      15862,
-      22178,
-      38780,
-      2160,
-      10976,
-      56630,
-      1878,
-      27819,
-      11509,
-      77656,
-      17727,
-      4163,
-      2603,
-      8068,
-      25389,
-      6926,
-      11546,
-      63072,
-      25666,
-      37212,
-      36450,
-      6549,
-      1466,
-      2090,
-      4485,
-      13221,
-      14553,
-      726,
-      16192,
-      1275,
-      6678,
-      2667,
-      38176,
-      13154,
-      35358,
-      5225,
-      11875,
-      40327,
-      10446,
-      5315,
-      7118,
-      3003,
-      2312,
-      20501,
-      21761,
-      5328,
-      11917,
-      1920,
-      33296,
-      29710,
-      40455,
-      30294,
-      6855,
-      3918,
-      12091,
-      121209,
-      12821,
-      37402,
-      1258,
-      1258,
-      4341,
-      4341,
-      41437,
-      4341,
-      4341,
-      1221,
-      28542,
-      10284,
-      42527,
-      25741,
-      2223,
-      38697
+      26770,
+      7936,
+      3179,
+      25435,
+      46646,
+      15463,
+      19770,
+      22631,
+      7784,
+      18714,
+      55896,
+      280,
+      12560,
+      9538,
+      13650,
+      4026,
+      8127,
+      22240,
+      6702,
+      20652,
+      31400,
+      11784,
+      7705,
+      14991,
+      14639,
+      16158,
+      207,
+      12455,
+      3530,
+      4118,
+      9996,
+      26352,
+      27210,
+      8087,
+      16759,
+      3766,
+      228,
+      27094,
+      31772,
+      1557,
+      8121,
+      23410,
+      44696,
+      10950,
+      35316,
+      20003,
+      26806,
+      39544,
+      37880,
+      10842,
+      27561,
+      470,
+      7063,
+      12148,
+      2504,
+      3869,
+      20,
+      32652,
+      38981,
+      9948,
+      1643,
+      4005,
+      5038,
+      23403,
+      39422,
+      7823,
+      19567,
+      70860,
+      22656,
+      5687,
+      1997,
+      3068,
+      9575,
+      18717,
+      23993,
+      17077,
+      4020,
+      69144,
+      4067,
+      64366,
+      28697,
+      2080,
+      14378,
+      4933,
+      14446,
+      39256,
+      9190,
+      12896,
+      17232,
+      32037,
+      1857,
+      10575,
+      4195,
+      2789,
+      8086,
+      9068,
+      2288,
+      8210,
+      46402,
+      6978,
+      48727,
+      20447,
+      9125,
+      35455,
+      20493,
+      36525,
+      18350,
+      4467,
+      22609,
+      5641,
+      18815,
+      10385,
+      69402,
+      8884,
+      24065,
+      6987,
+      1195,
+      277,
+      5335,
+      15492,
+      9803,
+      7743,
+      24228,
+      10147,
+      19588,
+      6869,
+      5881,
+      2676,
+      1158,
+      3235,
+      22547,
+      28586,
+      28586,
+      21386,
+      21386,
+      8188,
+      21386,
+      21386,
+      16912,
+      9226,
+      3974,
+      38492,
+      28996,
+      1303,
+      11318,
+      20782,
+      8244,
+      23994,
+      553,
+      4048,
+      9788
     ]
   },
   "tests": {
@@ -1325,7 +1331,7 @@
       }
     },
     "3c_routing": {
-      "hook": "0x1a2f69DB1Ad9602f0914fA1C70ae0a26B959A000",
+      "hook": "0xbd790d5b680F977b75aBe4346Da3f70cc490e000",
       "lowBits": "0x2000",
       "permissions": [
         {
@@ -1388,14 +1394,14 @@
       "gate": [
         {
           "hook": "this launch's hook",
-          "address": "0x1a2f69DB1Ad9602f0914fA1C70ae0a26B959A000",
+          "address": "0xbd790d5b680F977b75aBe4346Da3f70cc490e000",
           "swap bits": "no",
           "custom accounting": "no",
           "passes unvetted": "yes"
         },
         {
           "hook": "the archived custom-curve hook's bits",
-          "address": "0x1A2F69Db1AD9602F0914fA1c70Ae0a26B959a8a8",
+          "address": "0xbd790D5b680F977b75abe4346dA3F70cc490E8a8",
           "swap bits": "yes",
           "custom accounting": "yes",
           "passes unvetted": "no"
@@ -2061,10 +2067,10 @@
         "o5": "AlreadyOpened"
       },
       "wrongSalt": {
-        "addr": "0x45fd851827bfB1790061A9003881B828C3640A72",
-        "bits": "0xa72",
+        "addr": "0x0EFD2EfE5E964462AbC7100B3eEF4D29D40eEf05",
+        "bits": "0x2f05",
         "r": "HookAddressNotValid",
-        "named": "0x45fd851827bfB1790061A9003881B828C3640A72",
+        "named": "0x0EFD2EfE5E964462AbC7100B3eEF4D29D40eEf05",
         "code": "0x"
       },
       "preOpen": [
@@ -2098,7 +2104,7 @@
       "lives": 100,
       "poolHeavyLives": 25,
       "steps": 300,
-      "seconds": 71.135,
+      "seconds": 122.669,
       "belowShareGainMaxOfPool": 0.8951409934304262,
       "belowShareRoundTrips": "349",
       "belowShareGained": "188",
@@ -2275,13 +2281,13 @@
         "vault",
         "weth"
       ],
-      "bytecodeBytes": 10239,
+      "bytecodeBytes": 10041,
       "bannedOpcodes": []
     },
     "3j_gas": [
       {
         "what": "deploy the hook (CREATE2)",
-        "this pool": "2311854",
+        "this pool": "2268674",
         "hookless pool": "",
         "difference": ""
       },
@@ -2293,13 +2299,13 @@
       },
       {
         "what": "burn 4.5M (first)",
-        "this pool": "171274",
+        "this pool": "171363",
         "hookless pool": "",
         "difference": ""
       },
       {
         "what": "burn the last 5M (empties the position)",
-        "this pool": "165572",
+        "this pool": "165644",
         "hookless pool": "",
         "difference": ""
       },
@@ -2330,7 +2336,7 @@
     ],
     "3k_lock": {
       "delaySeconds": "86400",
-      "openedAt": "1806485650",
+      "openedAt": "1806740975",
       "rows": [
         {
           "when": "a holder burns right after the open",
@@ -2375,43 +2381,43 @@
       ],
       "firstRefusal": {
         "name": "BurnsOpenLater",
-        "time": "1806572050"
+        "time": "1806827375"
       },
       "quote": "753299999999999999",
       "trade": {
         "ok": true,
-        "t": "1806485657"
+        "t": "1806740982"
       },
       "oneTx": {
         "name": "BurnsOpenLater",
-        "time": "1806572050"
+        "time": "1806827375"
       },
       "beforeRefusal": {
-        "at": "1806572049",
+        "at": "1806827374",
         "r": {
           "name": "BurnsOpenLater",
-          "time": "1806572050"
+          "time": "1806827375"
         }
       },
       "atOpen": {
-        "at": "1806572050",
+        "at": "1806827375",
         "got": "753299999999999999",
         "ofPaid": 0.837
       },
       "weekLater": {
-        "at": "1807176851",
+        "at": "1807432176",
         "ofPaid": 0.837
       },
       "sameTx": {
         "r": {
           "name": "BurnsOpenLater",
-          "time": "1807263274"
+          "time": "1807518599"
         },
         "opened": false
       },
       "delayZero": {
         "delay": "0",
-        "opensAt": "1807176876",
+        "opensAt": "1807432201",
         "opened": true,
         "burnedInOpen": true,
         "paidInOpen": "75414468470733399",
@@ -2420,20 +2426,20 @@
       },
       "delaySevenDays": {
         "delay": "604800",
-        "opensAt": "1807781702",
+        "opensAt": "1808037027",
         "dayLater": {
           "name": "BurnsOpenLater",
-          "time": "1807781702"
+          "time": "1808037027"
         },
         "secondBefore": {
-          "at": "1807781701",
+          "at": "1808037026",
           "r": {
             "name": "BurnsOpenLater",
-            "time": "1807781702"
+            "time": "1808037027"
           }
         },
         "atWeek": {
-          "at": "1807781702",
+          "at": "1808037027",
           "ofPaid": 0.837
         }
       },
@@ -2960,6 +2966,65 @@
       },
       "buyTokens": "444221115478677579211985",
       "quote": "753299999999999999"
+    },
+    "3n_invariants": {
+      "b6": {
+        "units": "15",
+        "owed": "13936",
+        "paid": "13005",
+        "e": "929999",
+        "s": "1001"
+      },
+      "b7": {
+        "units": "2",
+        "owed": "1",
+        "paid": "0",
+        "e": "557999",
+        "s": "1000001"
+      },
+      "floor": {
+        "steps": 150,
+        "minFloor": 1.0641991367531116,
+        "startFloor": 1.0027777777777778,
+        "kinds": {
+          "buy": 50,
+          "sell": 33,
+          "burn": 33,
+          "dead": 5,
+          "outsideBurn": 11,
+          "lpAdd": 9,
+          "lpRemove": 9
+        }
+      },
+      "emptied": {
+        "liquidity": "0",
+        "wei": "1",
+        "p": "115",
+        "pInPoolManager": "115"
+      },
+      "buyBurnBound": [
+        {
+          "split": "45/45/5/5",
+          "poolTokensOverHolders": "0.9000",
+          "bound": "0.2770%",
+          "took": "-0.0010%",
+          "within": true
+        },
+        {
+          "split": "40/60",
+          "poolTokensOverHolders": "1.5000",
+          "bound": "4.0000%",
+          "took": "3.9520%",
+          "within": true
+        },
+        {
+          "split": "20/80",
+          "poolTokensOverHolders": "4.0000",
+          "bound": "36.0000%",
+          "took": "35.9278%",
+          "within": true
+        }
+      ]
     }
   },
   "checks": [
@@ -3639,7 +3704,7 @@
       "test": "3g",
       "name": "every open records its block's time; burns open the launch's burn delay later (24 hours here)",
       "ok": true,
-      "detail": "1796718586, 1796805011, 1796891433, 1796977855, 1797064277"
+      "detail": "1796973910, 1797060335, 1797146757, 1797233179, 1797319601"
     },
     {
       "test": "3g",
@@ -3705,7 +3770,7 @@
       "test": "3g",
       "name": "a salt whose address misses the hook bits: the CREATE2 deploy is refused by the constructor at that address (HookAddressNotValid) and leaves no code there",
       "ok": true,
-      "detail": "0xa72: HookAddressNotValid at 0x45fd851827bfB1790061A9003881B828C3640A72"
+      "detail": "0x2f05: HookAddressNotValid at 0x0EFD2EfE5E964462AbC7100B3eEF4D29D40eEf05"
     },
     {
       "test": "3g",
@@ -3771,13 +3836,13 @@
       "test": "3k",
       "name": "the open records its block's time; this launch's burnDelay is 24 hours and burnsOpenAt is open + 24 h",
       "ok": true,
-      "detail": "1806485650, 86400 s"
+      "detail": "1806740975, 86400 s"
     },
     {
       "test": "3k",
       "name": "right after the open a burn is refused: BurnsOpenLater(open + 24 h)",
       "ok": true,
-      "detail": "BurnsOpenLater(1806572050)"
+      "detail": "BurnsOpenLater(1806827375)"
     },
     {
       "test": "3k",
@@ -3970,7 +4035,61 @@
       "name": "a burn delay of 2^256 - 1: burnsOpenAt is 2^256 - 1 (no overflow), a burn a year later is refused with BurnsOpenLater(2^256 - 1), and trading still works",
       "ok": true,
       "detail": "BurnsOpenLater"
+    },
+    {
+      "test": "3n",
+      "name": "B6 on chain: where a token unit's share is worth more than 1 wei (E > S), a burn pays more than 2 wei under its share, exactly as worked out",
+      "ok": true,
+      "detail": "E/S 929999/1001; burn 15 units: owed 13936, paid 13005"
+    },
+    {
+      "test": "3n",
+      "name": "B4 and B2 on chain: under by less than E/S + 2 wei, and no other holder's share fell",
+      "ok": true,
+      "detail": "931 wei under, bound 931"
+    },
+    {
+      "test": "3n",
+      "name": "B7 on chain: with E <= S, a burn owed 1 wei can pay 0 (the comment says only a burn worth under 1 wei does)",
+      "ok": true,
+      "detail": "E/S 557999/1000001; burn 2 units: owed 1, paid 0"
+    },
+    {
+      "test": "3n",
+      "name": "B3 on chain: that burn leaves the other holders short at most 1 wei in total",
+      "ok": true,
+      "detail": "-0.115996884003116 wei"
+    },
+    {
+      "test": "3n",
+      "name": "R6 on chain: 150 random buys, sales, burns, dead sends, outside burns and another LP's moves never took the share below 4 (L0/T0)^2",
+      "ok": true,
+      "detail": "lowest share / floor 1.064199 (1.002778 at the open); {\"buy\":50,\"sell\":33,\"burn\":33,\"dead\":5,\"outsideBurn\":11,\"lpAdd\":9,\"lpRemove\":9}"
+    },
+    {
+      "test": "3n",
+      "name": "B8 on chain: after that walk, everyone burning empties the pool (no liquidity, at most (p + 1) E/S + 1 wei)",
+      "ok": true,
+      "detail": "0 liquidity, 1 wei (bound 2); p = 115 units (115 in the PoolManager, 0 in the routers)"
+    },
+    {
+      "test": "3n",
+      "name": "R7 on chain: the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH",
+      "ok": true,
+      "detail": "45/45/5/5 -0.0010% <= 0.2770%; 40/60 3.9520% <= 4.0000%; 20/80 35.9278% <= 36.0000%"
+    },
+    {
+      "test": "3n",
+      "name": "R8 on chain: at the default split (pool tokens <= holders' tokens) buying to burn takes nothing",
+      "ok": true,
+      "detail": "-0.0010%"
+    },
+    {
+      "test": "3n",
+      "name": "C1: in every burn worked out from the chain (6599), the hook held what the burn owed, so the payout never needs capping at its balance",
+      "ok": true,
+      "detail": ""
     }
   ],
-  "seconds": 125.281
+  "seconds": 199.298
 }

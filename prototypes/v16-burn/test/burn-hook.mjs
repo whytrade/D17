@@ -2,7 +2,7 @@
 // (PoolManager, V4Router, V4Quoter, Uniswap's own test routers). Run with `npm test` in this folder. Prints one table
 // per check and writes results.json.
 // Optional: FUZZ_LIVES / FUZZ_STEPS (defaults 100 x 300),
-// ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,loop (runs some sections, writes no
+// ONLY=example,normal,routing,burns,gaming,leave,open,fuzz,powers,gas,lock,heavy,loop,invariants (runs some sections, writes no
 // results.json). Burns open a set time after the pool opens, chosen per launch (the hook's burnDelay); the example
 // uses 24 hours. Every launch skips that time (evm_increaseTime) unless a test says otherwise.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -334,6 +334,7 @@ async function st(L) {
 }
 /// The burn, worked out in JS from the chain's state: E, S, what it pays (the share), the liquidity taken out, and the
 /// cap that keeps every other holder's share from falling.
+const c1 = { n: 0, broken: [] };
 function expectBurn(pre, q) {
   const e = pre.a0 + pre.f0 + pre.ethHeld;
   const s = pre.ts - pre.dead - (pre.a1 + pre.f1 + pre.tokHeld);
@@ -349,9 +350,9 @@ function expectBurn(pre, q) {
   const eLeft = l0 + bal;
   const sLeft = pre.ts - q - (pre.tokHeld + pre.f1 + r1) - pre.dead - l1;
   const keep = ceilDiv(e * sLeft, s);
-  let out = owed;
-  if (eLeft < keep + out) out = eLeft > keep ? eLeft - keep : 0n;
-  if (out > bal) out = bal;
+  let out = eLeft > keep ? eLeft - keep : 0n;
+  if (out > owed) out = owed;
+  c1.n++; if (owed > bal) c1.broken.push(q); // C1: the hook always holds what a burn owes
   return { e, s, owed, out, removed, r0, r1, poolTokensBurned: pre.tokHeld + pre.f1 + r1, eAfter: eLeft - out, sAfter: sLeft };
 }
 
@@ -1946,7 +1947,109 @@ if (want("lock")) {
   results.tests["3k_huge_delay"] = { burnsOpenAt: opensAt, refusal: rH && { name: rH.name, time: rH.args?.[0] ?? null }, buyTokens: bH.tokens, quote: qH };
 }
 
+// =====================================================================================================================
+// 3n. Invariants (proofs/invariants.py, INVARIANTS.md): z3's counterexamples run on the contract, the lifetime floor
+// under random trading, and the proven bound on what buying to burn can take
+// =====================================================================================================================
+if (want("invariants")) {
+  /// The first burn size up to `max` (from `who`'s balance) whose payout, worked out from the chain, satisfies `pred`.
+  const findSize = async (X, who, pred, max) => {
+    const pre = await st(X);
+    const bal = await X.token.balanceOf(who.address);
+    for (let q = 1n; q <= bal && q <= max; q++) if (pred(expectBurn(pre, q))) return q;
+    return null;
+  };
+
+  // B6. A pool whose share per token unit is worth more than 1 wei (E > S: 930 wei per unit). A burn then pays more
+  // than 2 wei under E x amount / S, as z3's counterexample says; still less than E/S + 2 wei under (B4), and no other
+  // holder's share falls (B2). At D17's scale E > S would take over 1 ETH of pool ETH per whole token held.
+  const L6 = await newLaunch({ sold: 1000n, alloc: 1000n, creator: 0n, dead: 0n, paid: 10n ** 21n });
+  const q6 = await findSize(L6, groups[0], (x) => x.owed - x.out > 2n, 100n);
+  const r6 = q6 === null ? null : await burnH(L6, groups[0], q6);
+  check("3n", "B6 on chain: where a token unit's share is worth more than 1 wei (E > S), a burn pays more than 2 wei under its share, exactly as worked out", r6 && r6.pre.e > r6.pre.s && r6.got === r6.x.out && r6.x.owed - r6.got > 2n, r6 && `E/S ${r6.pre.e}/${r6.pre.s}; burn ${q6} units: owed ${r6.x.owed}, paid ${r6.got}`);
+  check("3n", "B4 and B2 on chain: under by less than E/S + 2 wei, and no other holder's share fell", r6 && (r6.x.owed - r6.got) * r6.pre.s < r6.pre.e + 2n * r6.pre.s && othersNotDown(r6), r6 && `${r6.x.owed - r6.got} wei under, bound ${(r6.pre.e + 2n * r6.pre.s) / r6.pre.s}`);
+
+  // B7. E <= S (0.558 wei per unit): a burn owed 1 wei pays 0. The holders left are short at most 1 wei in total (B3).
+  const L7 = await newLaunch({ sold: 10n ** 6n, alloc: 10n ** 6n, creator: 0n, dead: 0n, paid: 6n * 10n ** 17n });
+  const q7 = await findSize(L7, groups[0], (x) => x.owed >= 1n && x.out === 0n, 400n);
+  const r7 = q7 === null ? null : await burnH(L7, groups[0], q7);
+  check("3n", "B7 on chain: with E <= S, a burn owed 1 wei can pay 0 (the comment says only a burn worth under 1 wei does)", r7 && r7.pre.e <= r7.pre.s && r7.x.owed >= 1n && r7.got === 0n && r7.x.out === 0n, r7 && `E/S ${r7.pre.e}/${r7.pre.s}; burn ${q7} units: owed ${r7.x.owed}, paid ${r7.got}`);
+  check("3n", "B3 on chain: that burn leaves the other holders short at most 1 wei in total", r7 && r7.pre.e * r7.post.s - r7.post.e * r7.pre.s <= r7.pre.s, r7 && `${ratio(r7.pre.e * r7.post.s - r7.post.e * r7.pre.s, r7.pre.s)} wei`);
+
+  // R6. The lifetime floor: from the open on, the share E/S never falls below 4 (L0/T0)^2 (L0: the position's liquidity
+  // at the open, T0: tokens not at the dead address then). 150 random steps on the default launch: buys up to 1.5x the
+  // pool's ETH, sales, burns, sends to the dead address, burns outside the hook, and another LP adding and removing a
+  // narrow position around the price. Then everyone burns: the pool empties (B8).
+  const W = await newLaunch();
+  const w0 = await st(W);
+  const L0 = w0.liq, T0 = w0.ts - w0.dead;
+  const floorRatio = (s) => ratio(s.e * T0 * T0, 4n * L0 * L0 * s.s); // the share over the floor: never below 1
+  const rnd = mulberry32(1717);
+  const part = (x, lo, hi) => (x * BigInt(Math.floor((lo + rnd() * (hi - lo)) * 1e6))) / 1000000n;
+  const walkers = [...groups, creatorEOA];
+  await tx(W.token.connect(groups[9]).transfer(deployer.address, 2n * M));
+  await tx(W.token.connect(deployer).approve(LIQ.target, ethers.MaxUint256));
+  let lp = null, minFloor = Infinity, below = 0, steps = 0;
+  const kinds = { buy: 0, sell: 0, burn: 0, dead: 0, outsideBurn: 0, lpAdd: 0, lpRemove: 0 };
+  for (let i = 0; i < 150; i++) {
+    const who = walkers[Math.floor(rnd() * walkers.length)];
+    const bal = await W.token.balanceOf(who.address);
+    const s = await st(W);
+    const k = rnd();
+    let amt;
+    if (k < 0.3) { amt = part(s.e, 0.001, 1.5); if (amt > 0n) { await buyIn(W, who, amt); kinds.buy++; } }
+    else if (k < 0.55) { amt = part(bal, 0.01, 1); if (amt > 0n) { await sellIn(W, who, amt); kinds.sell++; } }
+    else if (k < 0.75) { amt = part(bal, 0.01, 1); if (amt > 0n) { await burnH(W, who, amt); kinds.burn++; } }
+    else if (k < 0.82) { amt = part(bal, 0.01, 0.2); if (amt > 0n) { await tx(W.token.connect(who).transfer(DEAD, amt)); kinds.dead++; } }
+    else if (k < 0.88) { amt = part(bal, 0.01, 0.2); if (amt > 0n) { await tx(W.token.connect(who).burn(amt)); kinds.outsideBurn++; } }
+    else if (lp === null) {
+      const c = Math.floor(s.tick / 60) * 60;
+      lp = { lower: c - 600, upper: c + 600, liq: s.liq / 20n };
+      await tx(liqModify(W.key, lp.lower, lp.upper, lp.liq, ethers.ZeroHash, { value: s.e + E18 }));
+      kinds.lpAdd++;
+    } else { await tx(liqModify(W.key, lp.lower, lp.upper, -lp.liq, ethers.ZeroHash)); lp = null; kinds.lpRemove++; }
+    const s2 = await st(W);
+    steps++;
+    const f = floorRatio(s2);
+    minFloor = Math.min(minFloor, f);
+    if (f < 1 - 1e-12) below++;
+  }
+  if (lp !== null) await tx(liqModify(W.key, lp.lower, lp.upper, -lp.liq, ethers.ZeroHash));
+  const preFinal = await st(W);
+  for (const h of [...walkers, deployer]) { const b = await W.token.balanceOf(h.address); if (b > 0n) await burnH(W, h, b); }
+  const wEnd = await st(W);
+  const dust = { pm: await W.token.balanceOf(PM.target), router: await W.token.balanceOf(V4R.target), liq: await W.token.balanceOf(LIQ.target) };
+  const startFloor = floorRatio(w0);
+  check("3n", "R6 on chain: 150 random buys, sales, burns, dead sends, outside burns and another LP's moves never took the share below 4 (L0/T0)^2", below === 0 && steps === 150, `lowest share / floor ${minFloor.toFixed(6)} (${startFloor.toFixed(6)} at the open); ${JSON.stringify(kinds)}`);
+  // What is left counted as holders' tokens is p in B8: units Uniswap's rounding kept in the PoolManager, outside every
+  // position. Nobody holds them, so they never burn; their share is p x E/S, far under 1 wei at this scale.
+  check("3n", "B8 on chain: after that walk, everyone burning empties the pool (no liquidity, at most (p + 1) E/S + 1 wei)", wEnd.liq === 0n && wEnd.e <= ceilDiv((wEnd.s + 1n) * preFinal.e, preFinal.s) + 1n, `${wEnd.liq} liquidity, ${wEnd.e} wei (bound ${ceilDiv((wEnd.s + 1n) * preFinal.e, preFinal.s) + 1n}); p = ${wEnd.s} units (${dust.pm} in the PoolManager, ${dust.router + dust.liq} in the routers)`);
+
+  // R7, R8. What buying to burn can take, against the proven bound: an outsider can take at most (1 - 4PS/(P+S)^2) of
+  // the pool's ETH (P: pool tokens, S: holders' tokens), and nothing at all when P <= S.
+  const boundRows = [];
+  for (const [name, cfg] of [["45/45/5/5", {}], ["40/60", HEAVY], ["20/80", HEAVIER]]) {
+    const X = await newLaunch(cfg);
+    const s = await st(X);
+    const bound = 1 - ratio(4n * s.pt * s.s, (s.pt + s.s) ** 2n);
+    const r = await bestBuyBurn(X, outsider);
+    const took = ratio(r.gain, s.e);
+    boundRows.push({ split: name, poolTokensOverHolders: ratio(s.pt, s.s).toFixed(4), bound: pct(bound, 4), took: pct(took, 4), within: r.gain <= 0n || took <= bound });
+  }
+  check("3n", "R7 on chain: the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH", boundRows.every((r) => r.within), boundRows.map((r) => `${r.split} ${r.took} <= ${r.bound}`).join("; "));
+  check("3n", "R8 on chain: at the default split (pool tokens <= holders' tokens) buying to burn takes nothing", boundRows[0].took.startsWith("-") || boundRows[0].took === "0.0000%", boundRows[0].took);
+  table("3n. Invariants on chain (proofs/invariants.py)", [
+    { what: "B6: E > S, a burn under its share", value: r6 ? `${q6} units, owed ${r6.x.owed} wei, paid ${r6.got} (E/S = ${r6.pre.e / r6.pre.s} wei per unit)` : "not found" },
+    { what: "B7: E <= S, a burn owed 1 wei", value: r7 ? `${q7} units, paid ${r7.got}` : "not found" },
+    { what: "R6: lowest share over the floor", value: `${minFloor.toFixed(6)} over ${steps} steps (${startFloor.toFixed(6)} at the open)` },
+    { what: "B8: after everyone burns", value: `${wEnd.liq} liquidity, ${wEnd.e} wei; p = ${wEnd.s} token units Uniswap's rounding kept` },
+    ...boundRows.map((r) => ({ what: `R7: buy and burn at ${r.split}`, value: `took ${r.took} of the pool's ETH, bound ${r.bound}` }))
+  ]);
+  results.tests["3n_invariants"] = { b6: r6 && { units: q6, owed: r6.x.owed, paid: r6.got, e: r6.pre.e, s: r6.pre.s }, b7: r7 && { units: q7, owed: r7.x.owed, paid: r7.got, e: r7.pre.e, s: r7.pre.s }, floor: { steps, minFloor, startFloor, kinds }, emptied: { liquidity: wEnd.liq, wei: wEnd.e, p: wEnd.s, pInPoolManager: dust.pm }, buyBurnBound: boundRows };
+}
+
 // ---------- summary ----------
+check("3n", `C1: in every burn worked out from the chain (${c1.n}), the hook held what the burn owed, so the payout never needs capping at its balance`, c1.n > 0 && c1.broken.length === 0, c1.broken.slice(0, 3).join(", "));
 const failed = checks.filter((c) => !c.ok);
 table(`Checks: ${checks.length - failed.length} of ${checks.length} pass`, checks.map((c) => ({ test: c.test, check: c.name, ok: c.ok ? "pass" : "FAIL", detail: c.detail.slice(0, 90) })));
 results.setup.saltTries = saltTries;
