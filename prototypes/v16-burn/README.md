@@ -9,7 +9,7 @@
 - Any holder can burn tokens for their share of the pool's ETH: pool ETH × tokens burned ÷ holders' tokens. No cap.
 - Burns open a set time after the pool opens, chosen per launch (the example uses 24 hours). The contract sets no bounds; D17's factory would bound it, as it bounds the defection fee (1% to 25%). Trading never waits.
 
-A burn takes its slice of the position and burns those tokens: the price stays put, nobody else's share falls, and when every holder burns, the pool empties.
+A burn takes its slice of the position and burns those tokens: the price stays put, nobody else's share falls, and when every holder burns, the pool empties (but for the share of tokens nobody burns, such as another LP's).
 
 ## The 83% example
 
@@ -31,7 +31,8 @@ These are about the burn only.
 **1. If the price sits below the share, someone can buy cheap and burn.**
 
 - Measured bound: 3.95% of the pool's ETH at 40/60 (price 62%, share 93%): $39,520 on a $1M pool. None at the default split: buying and burning loses at every size, right after burns open, after buying in the wait, and after a push up.
-- Proved bound ([INVARIANTS.md](INVARIANTS.md), R7 and R8): whatever anyone does, buying to burn takes at most 1 − 4PS / (P + S)² of the pool's ETH (P: pool tokens, S: holders' tokens), and nothing when P ≤ S. That is 4% at 40/60 and 36% at 20/80; the measured figures are this bound less the fee.
+- Proved bound ([INVARIANTS.md](INVARIANTS.md), R7 to R9): whatever anyone does, holders who do nothing keep at least the share × 4PS / (P + S)² (P: the contract's tokens, S: everyone else's). With no other liquidity in the pool, that is the most buying to burn can take: 1 − 4PS / (P + S)² of the pool's ETH, 4% at 40/60 and 36% at 20/80, and nothing when P ≤ S. The measured figures are this bound less the fee.
+- Another LP in the pool can lose more on top. At 40/60 with an LP holding a fifth of the liquidity, a buy and burn took 4.94% of the contract's ETH, over the 4% bound. The share fell 3.95%, inside it; the LP paid the difference.
 - The bound grows with how far below the share the pool opens: 35.93% at 20/80.
 - The wait does not remove it. Buying at the open and burning once burns open takes 3.95%. So does a buy and burn in one transaction the moment they open, with nobody buying first, as a flash loan would. With a delay of 0, whoever opens the pool takes the same 3.95% in the open's own transaction.
 - After the take, holders burn for 89.32% instead of 93%, and the pool empties. The price is then at the share, and buying to burn loses (at best 99.99% back).
@@ -58,7 +59,7 @@ What D17 hands over does not change. Not built here:
 
 Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they are.
 
-## What was tested (177 checks, all pass)
+## What was tested (178 checks, all pass)
 
 1. **The example:** once burns open, every burn paid exactly as worked out from the chain and never moved the price. Everyone burning, whichever pays more, and the run to 4 times all empty the pool.
 2. **Burns open on time:** at 24 hours, burns are refused at the open, in a buy-and-burn transaction and one second before (BurnsOpenLater), and pay 83.70% at exactly open + 86,400 s and a week later. A buy and its sale during the wait go through exactly as quoted. A delay of 0 burns in the open's own transaction. A delay of 7 days is refused a day after the open and one second before the week, and pays at the week. A delay of 2^256 − 1 does not overflow: burns stay refused, trading works. Each delay gives its own mined address.
@@ -80,8 +81,9 @@ Rounds, refunds, settlement, lockers, creator tokens and vesting stay as they ar
 15. **Invariants** ([INVARIANTS.md](INVARIANTS.md), proved with z3 in `proofs/invariants.py`), on chain:
     - The two comments z3 refuted, reproduced: with 929 wei of pool ETH per token unit a burn pays 931 wei under its share (the comment said at most 2); with 0.558 wei per unit a burn owed 1 wei pays 0. Neither can happen at D17's scale, where the first needs over 1 ETH of pool ETH per whole token. Comments corrected.
     - The lifetime floor: 150 random buys (up to 1.5 times the pool's ETH), sales, burns, dead sends, outside burns and another LP's moves never took the share below 4 (L₀ / T₀)², 83.47% of the price paid at the default split. Everyone then burns: no liquidity, 1 wei left.
-    - The best buy and burn at 45/45/5/5, 40/60 and 20/80 stays inside the proved bound (−0.001%, 3.952%, 35.928% against 0, 4%, 36%).
-    - The cap at the contract's balance in a burn never changed a payout (proved, and true in all 6,094 burns the suite works out), so it is removed.
+    - With no other liquidity, the best buy and burn at 45/45/5/5, 40/60 and 20/80 stays inside the proved bound (−0.001%, 3.952%, 35.928% against 0, 4%, 36%).
+    - With another LP holding a fifth of the liquidity at 40/60, it takes 4.94% of the contract's ETH, over the bound, as z3 found (R11). The share falls 3.95%, inside what holders who do nothing are proved to keep. README corrected.
+    - The cap at the contract's balance in a burn never changed a payout (proved, and true in all 6,680 burns the suite works out), so it is removed.
 
 ## How to run
 

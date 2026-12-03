@@ -3,7 +3,8 @@
 Run:  pip install z3-solver   (checked with z3-solver 5.4.1.0)   then   python3 proofs/invariants.py
 
 Every PROVE asserts the hypotheses and the negation of the goal and must come back unsat: no assignment of the
-variables satisfies the hypotheses and breaks the goal. Every REFUTE must come back sat: z3 prints a concrete
+variables satisfies the hypotheses and breaks the goal. It also checks the hypotheses alone are satisfiable, so no proof
+holds only because its hypotheses contradict each other. Every REFUTE must come back sat: z3 prints a concrete
 assignment that satisfies the hypotheses and breaks the claim (a counterexample). Exit code 1 if any check fails.
 
 Two models:
@@ -14,7 +15,7 @@ Two models:
 - Integers: the exact arithmetic of _burn (FullMath floor and ceil divisions, Uniswap's round-down amounts).
 """
 import sys
-from z3 import (And, Implies, Int, Ints, Not, Or, Real, Reals, Solver, If, sat, unsat)
+from z3 import (And, Implies, Int, Ints, Not, Or, Q as Rational, Real, Reals, Solver, If, sat, unsat)
 
 failed = []
 
@@ -30,8 +31,10 @@ def _check(hyps, goal):
 
 def PROVE(name, hyps, goal):
     s, r = _check(hyps, goal)
-    ok = r == unsat
-    print(f"  {'PROVED ' if ok else 'FAILED '} {name}" + ("" if ok else f"  [{r}] {s.model() if r == sat else ''}"))
+    _, live = _check(hyps, None)  # the hypotheses can hold together, so the proof is not vacuous
+    ok = r == unsat and live == sat
+    why = "" if ok else (f"  [{r}] {s.model() if r == sat else ''}" if r != unsat else "  [the hypotheses contradict each other]")
+    print(f"  {'PROVED ' if ok else 'FAILED '} {name}{why}")
     if not ok:
         failed.append(name)
 
@@ -85,24 +88,50 @@ L0, T0, bv = Reals("L0 T0 bv")
 PROVE("R6  lifetime floor: from the open on, the share never falls below 4 (L0/T0)^2",
       pos(L, T, L0, T0) + [L * T0 >= L0 * T, bv * T * T >= 4 * L * L], bv * T0 * T0 >= 4 * L0 * L0)
 
-# Others' loss and what anyone can take. o: tokens of holders who do nothing. A player starts with a tokens (a >= 0) in
-# a fee-less state and ends holding none, so the end state has S = o. bvs, bve: the share at start and end.
+# What holders who do nothing keep, whatever anyone else does. Start: no fees, holders' tokens S0 (everyone but the
+# contract: holders who do nothing, players, other LPs), the contract's tokens y0 = T0 - S0, so its ETH is L0^2 / y0. End:
+# any state reached from there; R5 chains give L1/T1 >= L0/T0 and R4 gives the share b1 >= 4 (L1/T1)^2.
+L1, T1, S0, b1 = Reals("L1 T1 S0 b1")
+PROVE("R7  whatever anyone does (trades, burns, others' liquidity), the share never falls below the starting share "
+      "x 4PS/(P+S)^2 (P: the contract's tokens, S: everyone else's)",
+      pos(L0, L1, S0, T1) + [T0 > S0, L1 * T0 >= L0 * T1, bv * (T0 - S0) * S0 == L0 * L0, b1 * T1 * T1 >= 4 * L1 * L1],
+      b1 * T0 * T0 >= bv * 4 * (T0 - S0) * S0)
+
+# An outsider alone. o: tokens of holders who do nothing. A player starts with a tokens (a >= 0) in a fee-less state and
+# ends holding none, nobody else acts, so the end state has S = o. bvs, bve: the share at start and end.
 o, Ts, Te, Ls, Le, bvs, bve, Es, Ee, w, w2 = Reals("o Ts Te Ls Le bvs bve Es Ee w w2")
 game = pos(o, Ts, Te, Ls, Le) + [a >= 0, Te > o, Ts > o + a, Te <= Ts, Le * Ts >= Ls * Te,
                                   bvs * (Ts - o - a) * (o + a) == Ls * Ls,  # start: y = T - S, x = L^2 / y, no fees
                                   bve * (Te - o) * o >= Le * Le]  # end: y <= T - o, x >= L^2 / y, fees only add
-PROVE("R7  no strategy pushes the passive holders' share below share x 4PS/(P+S)^2 of the starting state",
-      game, bve * Ts * Ts >= bvs * 4 * (Ts - o - a) * (o + a))
-PROVE("R8  an outsider (no tokens at start or end) cannot lower anyone's share when the price is at or above "
-      "the share (pool tokens <= holders' tokens): buying to burn never pays there",
+PROVE("R8  an outsider (no tokens at start or end) cannot lower anyone's share when the contract holds no more tokens "
+      "than the holders (the price at or above the share): buying to burn never pays there",
       game + [a == 0, Ts - o <= o], bve >= bvs)
-PROVE("R9  what a player gains over a plain burn is exactly what the passive holders lose: "
-      "w' - w - a*bvs = o (bvs - bve)",
+# The same with another LP whose liquidity Ll stays in place (no fees): the contract holds Lh/q tokens, the LP Ll/q, the
+# holders who do nothing o, and c sits elsewhere unmoved; the outsider holds none at start and end. Trades move q only;
+# burns and dead sends give Lh1 <= Lh0, T1 <= T0, Lh1/T1 >= Lh0/T0.
+Lh0, Lh1, Ll, c, q0, q1, T0b, T1b = Reals("Lh0 Lh1 Ll c q0 q1 T0b T1b")
+PROVE("R8b R8 still holds with another LP in the pool that keeps its liquidity in place",
+      pos(Lh0, Lh1, o, q0, q1) + nonneg(Ll, c) +
+      [Lh1 <= Lh0, T1b <= T0b, Lh1 * T0b >= Lh0 * T1b, T1b - o - c > 0,
+       Lh0 + Ll == q0 * (T0b - o - c), Lh1 + Ll == q1 * (T1b - o - c),
+       2 * Lh0 <= q0 * T0b, q0 * T0b > Lh0, q1 * T1b > Lh1],  # P <= S at the start; S > 0
+      Lh1 * q1 * q1 * (q0 * T0b - Lh0) >= Lh0 * q0 * q0 * (q1 * T1b - Lh1))  # share1 >= share0, share = L q^2 / (T q - L)
+PROVE("R9  with nobody else active, what a player gains over a plain burn is exactly what the holders who do nothing "
+      "lose: w' - w - a*bvs = o (bvs - bve)",
       [o > 0, a >= 0, Es == bvs * (o + a), Ee == bve * o, Es + w == Ee + w2],
       w2 - w - a * bvs == o * (bvs - bve))
-REFUTE("R10 'nobody can take from holders by trading' fails when the pool has more tokens than holders: "
+REFUTE("R10 'nobody can take from holders by trading' fails when the contract holds more tokens than the holders: "
        "an outsider can lower the share (bound R7)",
        game + [a == 0, Ts - o > o, Le == Ls * Te / Ts], bve >= bvs, [o, Ts, Te, bvs, bve])
+# R11. Another LP in the pool, 40/60 in reals with no fee: the contract holds 1 ETH and 60 tokens, an LP 0.5 ETH and 30
+# tokens at the same price (a third of the liquidity), holders who do nothing 10 tokens. An outsider buys with D ETH,
+# then burns all it got through the contract.
+D, Y2, got, yh, pay = Reals("D Y2 got yh pay")
+REFUTE("R11 'buying to burn takes at most (1 - 4PS/(P+S)^2) of the contract's ETH' fails with another LP in the pool: "
+       "the buyer also takes from the LP (R7 still holds for the holders who do nothing)",
+       [D > 0, Y2 * (Rational(3, 2) + D) == 135, got == 90 - Y2, yh == Y2 * 2 / 3,
+        pay * (100 - yh) == (Rational(3, 2) + D) * 2 / 3 * got],
+       pay - D <= 1 - Rational(4 * 60 * 40, 100 * 100), [D, got, pay, pay - D])
 
 # ----------------------------------------------------------------------------------------------------------------------
 print("Integers: Uniswap's rounding")

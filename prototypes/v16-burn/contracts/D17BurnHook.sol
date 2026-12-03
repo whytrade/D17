@@ -47,11 +47,12 @@ interface IWETHWithdraw {
 /// block. The contract sets no bounds on the delay (0 opens burns at once); D17's factory would set the allowed range.
 ///
 /// A burn takes amount / S of the position with it and burns those tokens, so the price stays where it was and no other
-/// holder's share falls. When every holder burns, the pool empties. Uniswap rounds every amount down, so a burn can pay
-/// a little under E x amount / S: under 2 wei plus E / S (one token unit's share, far under 1 wei at D17's scale), 0 if
-/// that leaves nothing; and when it pays 0, the other holders can end at most 1 wei short in total. Token units
-/// Uniswap's rounding keeps in its PoolManager still count as holders' tokens, so the pool empties to at most their
-/// share plus 1 wei. Statements and machine-checked proofs: INVARIANTS.md.
+/// holder's share falls. When every holder burns, the pool empties, but for the share of tokens nobody burns (another
+/// LP's, Uniswap's protocol fees, locked ones). Uniswap rounds every amount down, so a burn can pay a little under
+/// E x amount / S: under 2 wei plus E / S (one token unit's share, far under 1 wei at D17's scale), 0 if that leaves
+/// nothing; and when it pays 0, the other holders can end at most 1 wei short in total. Token units Uniswap's rounding
+/// keeps in its PoolManager still count as holders' tokens, so the pool empties to at most their share plus 1 wei.
+/// Statements and machine-checked proofs: INVARIANTS.md.
 ///
 /// Its address carries only Uniswap's before-initialize bit: no swap, liquidity, donate or return-delta bits, so
 /// Uniswap never calls it during a trade. Uniswap skips a hook's own calls into the PoolManager, so the open is the
@@ -150,7 +151,8 @@ contract D17BurnHook is IUnlockCallback {
         }
     }
 
-    /// @notice ETH comes in only from Uniswap (a burn's share of the position) and WETH (the open's unwrap).
+    /// @notice Takes ETH only from Uniswap's PoolManager (a burn's slice of the position, or anyone's take to this
+    /// address) and WETH (the open's unwrap). ETH also comes with the open, or by force. All of it counts in E.
     receive() external payable {
         if (msg.sender != address(poolManager) && msg.sender != address(weth)) revert EthRefused();
     }
@@ -161,10 +163,11 @@ contract D17BurnHook is IUnlockCallback {
 
     /// @notice Opens the pool with everything the vault gave this contract: the ETH sent, any WETH held (unwrapped)
     /// and every token held, all in one full-range position at the price those amounts make (ETH / tokens), as D17
-    /// pairs its WETH and pool tokens in its V2 pair today. Nothing is burned or held back; the few wei and token units
-    /// Uniswap's rounding leaves out stay here and count as the pool's. Before trading opens, the token must let this
-    /// contract send its tokens into Uniswap's PoolManager (or the launch counts trading as open first). Records the
-    /// time: burns open burnDelay later.
+    /// pairs its WETH and pool tokens in its V2 pair today. Nothing is burned or held back; the tiny remainder the
+    /// position cannot take (the full range's ends, Uniswap's rounding) stays here and counts as the pool's. Before
+    /// trading opens, the token must let this contract send its tokens into Uniswap's PoolManager (or the launch counts
+    /// trading as open first). The open's transaction must leave no currency synced in the PoolManager (ETH is settled
+    /// without a sync first); a stray sync reverts only that transaction. Records the time: burns open burnDelay later.
     function open() external payable nonReentrant {
         if (msg.sender != vault) revert NotVault();
         if (openedAt != 0) revert AlreadyOpened();

@@ -183,7 +183,8 @@
       23994,
       553,
       4048,
-      9788
+      9788,
+      5673
     ]
   },
   "tests": {
@@ -2104,7 +2105,7 @@
       "lives": 100,
       "poolHeavyLives": 25,
       "steps": 300,
-      "seconds": 122.669,
+      "seconds": 126.781,
       "belowShareGainMaxOfPool": 0.8951409934304262,
       "belowShareRoundTrips": "349",
       "belowShareGained": "188",
@@ -2336,7 +2337,7 @@
     ],
     "3k_lock": {
       "delaySeconds": "86400",
-      "openedAt": "1806740975",
+      "openedAt": "1806742153",
       "rows": [
         {
           "when": "a holder burns right after the open",
@@ -2381,43 +2382,43 @@
       ],
       "firstRefusal": {
         "name": "BurnsOpenLater",
-        "time": "1806827375"
+        "time": "1806828553"
       },
       "quote": "753299999999999999",
       "trade": {
         "ok": true,
-        "t": "1806740982"
+        "t": "1806742160"
       },
       "oneTx": {
         "name": "BurnsOpenLater",
-        "time": "1806827375"
+        "time": "1806828553"
       },
       "beforeRefusal": {
-        "at": "1806827374",
+        "at": "1806828552",
         "r": {
           "name": "BurnsOpenLater",
-          "time": "1806827375"
+          "time": "1806828553"
         }
       },
       "atOpen": {
-        "at": "1806827375",
+        "at": "1806828553",
         "got": "753299999999999999",
         "ofPaid": 0.837
       },
       "weekLater": {
-        "at": "1807432176",
+        "at": "1807433354",
         "ofPaid": 0.837
       },
       "sameTx": {
         "r": {
           "name": "BurnsOpenLater",
-          "time": "1807518599"
+          "time": "1807519777"
         },
         "opened": false
       },
       "delayZero": {
         "delay": "0",
-        "opensAt": "1807432201",
+        "opensAt": "1807433379",
         "opened": true,
         "burnedInOpen": true,
         "paidInOpen": "75414468470733399",
@@ -2426,20 +2427,20 @@
       },
       "delaySevenDays": {
         "delay": "604800",
-        "opensAt": "1808037027",
+        "opensAt": "1808038205",
         "dayLater": {
           "name": "BurnsOpenLater",
-          "time": "1808037027"
+          "time": "1808038205"
         },
         "secondBefore": {
-          "at": "1808037026",
+          "at": "1808038204",
           "r": {
             "name": "BurnsOpenLater",
-            "time": "1808037027"
+            "time": "1808038205"
           }
         },
         "atWeek": {
-          "at": "1808037027",
+          "at": "1808038205",
           "ofPaid": 0.837
         }
       },
@@ -3024,7 +3025,13 @@
           "took": "35.9278%",
           "within": true
         }
-      ]
+      ],
+      "withLp": {
+        "took": 0.049400079942025735,
+        "shareFell": 0.03952006395362062,
+        "bound": 0.040000000000000036,
+        "buy": "1851587122078939331"
+      }
     }
   },
   "checks": [
@@ -3704,7 +3711,7 @@
       "test": "3g",
       "name": "every open records its block's time; burns open the launch's burn delay later (24 hours here)",
       "ok": true,
-      "detail": "1796973910, 1797060335, 1797146757, 1797233179, 1797319601"
+      "detail": "1796975088, 1797061513, 1797147935, 1797234357, 1797320779"
     },
     {
       "test": "3g",
@@ -3836,13 +3843,13 @@
       "test": "3k",
       "name": "the open records its block's time; this launch's burnDelay is 24 hours and burnsOpenAt is open + 24 h",
       "ok": true,
-      "detail": "1806740975, 86400 s"
+      "detail": "1806742153, 86400 s"
     },
     {
       "test": "3k",
       "name": "right after the open a burn is refused: BurnsOpenLater(open + 24 h)",
       "ok": true,
-      "detail": "BurnsOpenLater(1806827375)"
+      "detail": "BurnsOpenLater(1806828553)"
     },
     {
       "test": "3k",
@@ -4074,7 +4081,7 @@
     },
     {
       "test": "3n",
-      "name": "R7 on chain: the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH",
+      "name": "R7 on chain: with no other liquidity, the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH",
       "ok": true,
       "detail": "45/45/5/5 -0.0010% <= 0.2770%; 40/60 3.9520% <= 4.0000%; 20/80 35.9278% <= 36.0000%"
     },
@@ -4086,10 +4093,16 @@
     },
     {
       "test": "3n",
-      "name": "C1: in every burn worked out from the chain (6599), the hook held what the burn owed, so the payout never needs capping at its balance",
+      "name": "R11 on chain: with another LP in the pool, the best buy and burn takes more than (1 - 4PS/(P+S)^2) of the contract's ETH, while the share falls by no more than that (R7): the rest comes from the LP",
+      "ok": true,
+      "detail": "took 4.9400%, share fell 3.9520%, bound 4.0000%"
+    },
+    {
+      "test": "3n",
+      "name": "C1: in every burn worked out from the chain (6680), the hook held what the burn owed, so the payout never needs capping at its balance",
       "ok": true,
       "detail": ""
     }
   ],
-  "seconds": 199.298
+  "seconds": 208.096
 }

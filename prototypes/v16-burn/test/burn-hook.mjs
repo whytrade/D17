@@ -2036,16 +2036,37 @@ if (want("invariants")) {
     const took = ratio(r.gain, s.e);
     boundRows.push({ split: name, poolTokensOverHolders: ratio(s.pt, s.s).toFixed(4), bound: pct(bound, 4), took: pct(took, 4), within: r.gain <= 0n || took <= bound });
   }
-  check("3n", "R7 on chain: the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH", boundRows.every((r) => r.within), boundRows.map((r) => `${r.split} ${r.took} <= ${r.bound}`).join("; "));
+  check("3n", "R7 on chain: with no other liquidity, the best buy and burn never takes more than (1 - 4PS/(P+S)^2) of the pool's ETH", boundRows.every((r) => r.within), boundRows.map((r) => `${r.split} ${r.took} <= ${r.bound}`).join("; "));
   check("3n", "R8 on chain: at the default split (pool tokens <= holders' tokens) buying to burn takes nothing", boundRows[0].took.startsWith("-") || boundRows[0].took === "0.0000%", boundRows[0].took);
+
+  // R11. With another LP in the pool, that bound is what the holders who do nothing can lose (R7), not what a buyer can
+  // take: the buyer also takes from the LP. 40/60, an LP adds a full-range quarter of the contract's liquidity with
+  // tokens from the groups (they stay holders' tokens). The size search runs each buy and burn on chain, since
+  // bestBuySize assumes the contract's position is the only liquidity.
+  const X11 = await newLaunch(HEAVY);
+  const s11 = await st(X11);
+  const bound11 = 1 - ratio(4n * s11.pt * s11.s, (s11.pt + s11.s) ** 2n);
+  for (const g of groups) await tx(X11.token.connect(g).transfer(deployer.address, (s11.a1 / 4n) / 10n + M / 10n));
+  await tx(X11.token.connect(deployer).approve(LIQ.target, ethers.MaxUint256));
+  await tx(liqModify(X11.key, TL, TU, s11.liq / 4n, ethers.ZeroHash, { value: s11.a0 / 4n + E18 }));
+  const gain11 = (x) => within(async () => { const b = await buyIn(X11, outsider, x); const r = await burnH(X11, outsider, b.tokens); return r.got + b.eth; });
+  let lo11 = 0n, hi11 = s11.e;
+  for (let k = 0; k < 40; k++) { const m1 = lo11 + (hi11 - lo11) / 3n, m2 = hi11 - (hi11 - lo11) / 3n; if ((await gain11(m1)) < (await gain11(m2))) lo11 = m1; else hi11 = m2; }
+  const pre11 = await st(X11);
+  const b11 = await buyIn(X11, outsider, (lo11 + hi11) / 2n);
+  const r11 = await burnH(X11, outsider, b11.tokens);
+  const post11 = await st(X11);
+  const took11 = ratio(r11.got + b11.eth, s11.e), fell11 = 1 - ratio(post11.e * pre11.s, pre11.e * post11.s);
+  check("3n", "R11 on chain: with another LP in the pool, the best buy and burn takes more than (1 - 4PS/(P+S)^2) of the contract's ETH, while the share falls by no more than that (R7): the rest comes from the LP", took11 > bound11 && fell11 <= bound11, `took ${pct(took11, 4)}, share fell ${pct(fell11, 4)}, bound ${pct(bound11, 4)}`);
   table("3n. Invariants on chain (proofs/invariants.py)", [
     { what: "B6: E > S, a burn under its share", value: r6 ? `${q6} units, owed ${r6.x.owed} wei, paid ${r6.got} (E/S = ${r6.pre.e / r6.pre.s} wei per unit)` : "not found" },
     { what: "B7: E <= S, a burn owed 1 wei", value: r7 ? `${q7} units, paid ${r7.got}` : "not found" },
     { what: "R6: lowest share over the floor", value: `${minFloor.toFixed(6)} over ${steps} steps (${startFloor.toFixed(6)} at the open)` },
     { what: "B8: after everyone burns", value: `${wEnd.liq} liquidity, ${wEnd.e} wei; p = ${wEnd.s} token units Uniswap's rounding kept` },
-    ...boundRows.map((r) => ({ what: `R7: buy and burn at ${r.split}`, value: `took ${r.took} of the pool's ETH, bound ${r.bound}` }))
+    ...boundRows.map((r) => ({ what: `R7: buy and burn at ${r.split}`, value: `took ${r.took} of the pool's ETH, bound ${r.bound}` })),
+    { what: "R11: buy and burn at 40/60, another LP in the pool", value: `took ${pct(took11, 4)} of the contract's ETH (bound ${pct(bound11, 4)}); the share fell ${pct(fell11, 4)}` }
   ]);
-  results.tests["3n_invariants"] = { b6: r6 && { units: q6, owed: r6.x.owed, paid: r6.got, e: r6.pre.e, s: r6.pre.s }, b7: r7 && { units: q7, owed: r7.x.owed, paid: r7.got, e: r7.pre.e, s: r7.pre.s }, floor: { steps, minFloor, startFloor, kinds }, emptied: { liquidity: wEnd.liq, wei: wEnd.e, p: wEnd.s, pInPoolManager: dust.pm }, buyBurnBound: boundRows };
+  results.tests["3n_invariants"] = { b6: r6 && { units: q6, owed: r6.x.owed, paid: r6.got, e: r6.pre.e, s: r6.pre.s }, b7: r7 && { units: q7, owed: r7.x.owed, paid: r7.got, e: r7.pre.e, s: r7.pre.s }, floor: { steps, minFloor, startFloor, kinds }, emptied: { liquidity: wEnd.liq, wei: wEnd.e, p: wEnd.s, pInPoolManager: dust.pm }, buyBurnBound: boundRows, withLp: { took: took11, shareFell: fell11, bound: bound11, buy: -b11.eth } };
 }
 
 // ---------- summary ----------
