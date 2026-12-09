@@ -1,0 +1,16 @@
+{
+  "name": "d17-paired-scripts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "node scripts/paired.mjs demo",
+    "setup": "node scripts/paired.mjs setup"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "0.31.1",
+    "@meteora-ag/cp-amm-sdk": "1.5.1",
+    "@solana/spl-token": "0.4.14",
+    "@solana/web3.js": "1.98.4",
+    "bn.js": "5.2.2"
+  }
+}
