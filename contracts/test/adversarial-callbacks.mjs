@@ -69,7 +69,7 @@ try {
   check('after callback launch liquidity matches exact net funding', await probeLaunch.launch.totalLiquidityWeth() === net(eth('0.4')));
 
   await wait(await hostile.arm(probeLaunch.address, probeLaunch.launch.interface.encodeFunctionData('contributedBy', [probeAddress, 0]), 0, true, false));
-  await wait(await hostile.execute(probeAddress, probeCommit, eth('0.1'), {value: eth('0.1')}));
+  await wait(await hostile.execute(probeAddress, probeCommit, eth('0.1'), {value: eth('0.1'), gasLimit: 1500000}));
   check('deposit callback sees updated launch ledger too', await hostile.lastSuccess() && ethers.AbiCoder.defaultAbiCoder().decode(['uint256'], await hostile.lastResult())[0] === eth('0.5'));
   const beforeFailure = await probe.positions(probeLaunch.address);
   const beforeLiquidity = await probeLaunch.launch.totalLiquidityWeth();
