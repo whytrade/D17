@@ -16,7 +16,7 @@
     "once": "INDEX_ONCE=1 node src/server.mjs",
     "check": "node src/check-state.mjs",
     "verify:launch": "node scripts/verify-launch-api.mjs",
-    "test": "node scripts/smoke.mjs && node scripts/smoke-profiles.mjs"
+    "test": "node scripts/smoke.mjs && node scripts/smoke-profiles.mjs && node scripts/smoke-indexer.mjs"
   },
   "dependencies": {
     "ethers": "^6.16.0",
