@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { ethers } from "ethers";
-import { artifact, providerFromEnv, requireEnv, writeJson } from "./lib.mjs";
+import { artifact, providerFromEnv, requireEnv, requireExpectedChainId, writeJson } from "./lib.mjs";
 
 const MAINNET_CHAIN_ID = 1;
 const MAINNET_WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2";
@@ -10,10 +10,10 @@ const out = process.argv.includes("--out")
   ? process.argv[process.argv.indexOf("--out") + 1]
   : "runs/factory-deployment.json";
 
+const expectedChainId = requireExpectedChainId();
 const provider = providerFromEnv();
 const network = await provider.getNetwork();
 const chainId = Number(network.chainId);
-const expectedChainId = Number(process.env.D17_EXPECTED_CHAIN_ID || process.env.EXPECTED_CHAIN_ID || chainId);
 if (chainId !== expectedChainId) {
   throw new Error(`RPC chain id ${chainId} does not match expected chain id ${expectedChainId}.`);
 }

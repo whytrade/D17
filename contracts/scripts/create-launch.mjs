@@ -8,6 +8,7 @@ import {
   providerFromEnv,
   readJson,
   requireEnv,
+  requireExpectedChainId,
   writeJson
 } from "./lib.mjs";
 
@@ -18,10 +19,10 @@ const out = process.argv.includes("--out")
   ? process.argv[process.argv.indexOf("--out") + 1]
   : "runs/launch-deployment.json";
 
+const expectedChainId = requireExpectedChainId();
 const provider = providerFromEnv();
 const network = await provider.getNetwork();
 const chainId = Number(network.chainId);
-const expectedChainId = Number(process.env.D17_EXPECTED_CHAIN_ID || process.env.EXPECTED_CHAIN_ID || chainId);
 if (chainId !== expectedChainId) {
   throw new Error(`RPC chain id ${chainId} does not match expected chain id ${expectedChainId}.`);
 }
