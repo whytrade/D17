@@ -177,6 +177,15 @@ const clients = new Set();
 const wsClients = new Set();
 const launchHydrationPromises = new Map();
 const lockerBalanceHydrationPromises = new Map();
+// When each launch's lockers were last read, so a locker whose position can't be
+// read (null) doesn't make every request re-read every locker.
+const lockerBalanceAttemptedAt = new Map();
+const LOCKER_BALANCE_RETRY_MS = Math.max(5_000, LOCKER_BALANCE_REFRESH_MS);
+// A stream client that stops reading would make every write pile up in this
+// process's memory. Once its unsent backlog passes this size it is dropped;
+// a healthy client drains far below it.
+const MAX_STREAM_BUFFERED_BYTES = 1024 * 1024;
+let indexedEventLookup = { events: null, length: 0, ids: new Set(), blockHashesByContent: new Map() };
 let state = loadState();
 let stateLoadedMtimeMs = stateMtimeMs();
 const runtimeStats = {
@@ -530,7 +539,9 @@ async function handleRequest(req, res) {
     if (lockerParam && !locker) return sendJson(req, res, 400, { ok: false, error: "Invalid locker address" });
     const includeTypes = parseCsvSet(url.searchParams.get("include") || url.searchParams.get("eventTypes"));
     const excludeTypes = parseCsvSet(url.searchParams.get("exclude") || url.searchParams.get("excludeTypes"));
-    return sendData(req, res, activityForLaunch(launchAddress, { limit, cursor, locker, includeTypes, excludeTypes }));
+    const page = activityForLaunch(launchAddress, { limit, cursor, locker, includeTypes, excludeTypes });
+    if (!page) return sendJson(req, res, 400, { ok: false, error: "Unknown activity cursor; start again without one" });
+    return sendData(req, res, page);
   }
   if (resource === "lockers") {
     if (addressParam) {
@@ -572,7 +583,7 @@ function handleStream(req, url, res) {
   res.write(`: connected ${new Date().toISOString()}\n\n`);
   res.write(`event: snapshot\ndata: ${JSON.stringify({ summary: summaryObject(), launch })}\n\n`);
   const heartbeat = setInterval(() => {
-    res.write(`: heartbeat ${new Date().toISOString()}\n\n`);
+    sseWrite(client, `: heartbeat ${new Date().toISOString()}\n\n`);
   }, 25_000);
   reqOnClose(res, () => {
     clearInterval(heartbeat);
@@ -596,12 +607,23 @@ async function indexToSafeHead(reason) {
       saveState();
       return;
     }
-    await reorgCheck(from);
-    for (let start = from; start <= target; start += LOG_CHUNK_SIZE) {
+    // The target block's hash is stored after this pass for the next pass's
+    // reorg check; its parentHash usually answers this pass's check for free.
+    const targetBlock = target === Number(head.number)
+      ? head
+      : await withRetry(() => rpcGetBlock(target), `target block ${target}`);
+    // A detected reorg rolls indexedToBlock back; re-index from there.
+    const resumeFrom = await reorgCheck(from, targetBlock) ? Number(state.indexedToBlock) + 1 : from;
+    for (let start = resumeFrom; start <= target; start += LOG_CHUNK_SIZE) {
       const end = Math.min(target, start + LOG_CHUNK_SIZE - 1);
       await indexRange(start, end, reason);
       state.indexedToBlock = end;
       saveState();
+    }
+    // Remember the hash of the last indexed block so the next pass can tell
+    // whether it was reorged, even when that block had no watched logs.
+    if (targetBlock?.hash && Number(state.indexedToBlock) === target) {
+      state.indexedHead = { number: target, hash: targetBlock.hash };
     }
     if (REFRESH_SNAPSHOTS_ON_INDEX) {
       refreshAllLaunchSnapshots().then(() => saveState()).catch((error) => {
@@ -615,16 +637,22 @@ async function indexToSafeHead(reason) {
   }
 }
 
-async function reorgCheck(nextFrom) {
-  const previous = state.blocks[String(nextFrom - 1)];
-  if (!previous) return;
-  const block = await withRetry(() => rpcGetBlock(nextFrom - 1), "reorg block");
-  if (!block || block.hash === previous.hash) return;
+async function reorgCheck(nextFrom, targetBlock = null) {
+  const previous = state.blocks[String(nextFrom - 1)]
+    || (Number(state.indexedHead?.number) === nextFrom - 1 ? state.indexedHead : null);
+  if (!previous?.hash) return false;
+  const canonicalHash = targetBlock && Number(targetBlock.number) === nextFrom
+    ? targetBlock.parentHash
+    : (await withRetry(() => rpcGetBlock(nextFrom - 1), "reorg block"))?.hash;
+  if (!canonicalHash || canonicalHash === previous.hash) return false;
   const rollbackTo = Math.max(Number(state.startBlock || 0), nextFrom - REORG_LOOKBACK_BLOCKS);
   state.events = state.events.filter((event) => event.blockNumber < rollbackTo);
   state.blocks = Object.fromEntries(Object.entries(state.blocks).filter(([height]) => Number(height) < rollbackTo));
+  state.indexedHead = null;
   state.indexedToBlock = rollbackTo - 1;
+  console.warn(`Reorg at block ${nextFrom - 1}; re-indexing from ${rollbackTo}.`);
   await rebuildDerivedState();
+  return true;
 }
 
 async function indexRange(fromBlock, toBlock, reason) {
@@ -693,9 +721,10 @@ async function ingestLog(log, reason) {
     reason
   };
   event.semanticId = eventSemanticKey(event);
-  if (state.events.some((item) => item.id === event.id || eventSemanticKey(item) === event.semanticId)) return null;
+  if (eventAlreadyIndexed(event)) return null;
   await applyEvent(event);
   state.events.push(event);
+  rememberIndexedEvent(event);
   if (!isMirroredLockerEvent(event)) broadcast(event);
   return event;
 }
@@ -1274,7 +1303,11 @@ function activityForLaunch(launchAddress, { limit, cursor, locker, includeTypes 
     .filter((event) => !includeTypes.size || includeTypes.has(event.eventName))
     .filter((event) => !excludeTypes.has(event.eventName)))
     .sort((a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex);
-  const start = cursor ? Math.max(0, launchEvents.findIndex((event) => event.id === cursor) + 1) : 0;
+  const cursorIndex = cursor ? launchEvents.findIndex((event) => event.id === cursor) : -1;
+  // An unknown cursor (bad input, or an event dropped by a reorg) must not
+  // silently restart at the newest page.
+  if (cursor && cursorIndex < 0) return null;
+  const start = cursorIndex + 1;
   const rows = launchEvents.slice(start, start + limit).map(activityDto);
   return { items: rows, nextCursor: rows.length === limit ? rows[rows.length - 1].id : null };
 }
@@ -1314,6 +1347,16 @@ function mirroredEventClassification(event) {
     parts.push(String(event.args?.refundWeth ?? ""));
   }
   return { key: parts.join(":"), side };
+}
+
+// True when this event is a locker-side copy of a launch-side event in the same
+// transaction (the pairing dedupeMirroredEvents uses for activity), so it must
+// not be broadcast, re-trigger a balance read, or be counted twice.
+function isMirroredLockerEvent(event) {
+  if (mirroredEventClassification(event)?.side !== "mirror") return false;
+  const sameTransaction = (state.events || []).filter((candidate) => candidate.txHash === event.txHash);
+  if (!sameTransaction.includes(event)) sameTransaction.push(event);
+  return !dedupeMirroredEvents(sameTransaction).includes(event);
 }
 
 function dedupeMirroredEvents(events) {
@@ -1640,6 +1683,45 @@ function eventSemanticKey(event) {
     JSON.stringify(event.topics || []),
     event.dataHex || "0x"
   ].join("|");
+}
+
+// Lookup index over state.events (indexedEventLookup, declared with the other
+// module state), rebuilt whenever state.events is replaced (reload, reorg
+// rollback, rebuild) or changed by anything but ingestLog.
+// A log is identified by (txHash, logIndex) — its event id. Two identical logs
+// in one transaction (e.g. two equal commits in a batch) are different events.
+// The content key only catches the same log re-included in a different block
+// after a reorg the indexer did not see.
+function indexEventForLookup(lookup, event) {
+  lookup.ids.add(event.id);
+  const key = eventSemanticKey(event);
+  const hashes = lookup.blockHashesByContent.get(key);
+  if (hashes) hashes.add(event.blockHash || "");
+  else lookup.blockHashesByContent.set(key, new Set([event.blockHash || ""]));
+}
+
+function currentEventLookup() {
+  const events = state.events;
+  if (indexedEventLookup.events !== events || indexedEventLookup.length !== events.length) {
+    indexedEventLookup = { events, length: events.length, ids: new Set(), blockHashesByContent: new Map() };
+    for (const event of events) indexEventForLookup(indexedEventLookup, event);
+  }
+  return indexedEventLookup;
+}
+
+function eventAlreadyIndexed(event) {
+  const lookup = currentEventLookup();
+  if (lookup.ids.has(event.id)) return true;
+  const hashes = lookup.blockHashesByContent.get(event.semanticId || eventSemanticKey(event));
+  if (!hashes) return false;
+  return [...hashes].some((hash) => hash !== (event.blockHash || ""));
+}
+
+function rememberIndexedEvent(event) {
+  const lookup = indexedEventLookup;
+  if (lookup.events !== state.events || lookup.length !== state.events.length - 1) return;
+  indexEventForLookup(lookup, event);
+  lookup.length += 1;
 }
 
 function lateEventTotals(launchAddress, additionalEvent = null) {
@@ -2227,6 +2309,13 @@ async function ensureLaunchApiState(launchAddress) {
   const needsLaunchRefresh = REFRESH_SNAPSHOTS_ON_REQUEST && launchSnapshotNeedsRefresh(launch);
   const needsLockerBalanceHydration = lockerBalancesNeedRefresh(launchAddress);
   if (!needsLaunchHydration && !needsLaunchRefresh && !needsLockerBalanceHydration) return launch;
+  if (!needsLaunchHydration && !needsLaunchRefresh && lockersAllHaveSnapshots(launchAddress)) {
+    // Every locker already has data: answer with it and refresh in the background.
+    refreshLockerBalancesForLaunch(launchAddress).then(() => saveState()).catch((error) => {
+      console.warn(`Background locker refresh failed for ${launchAddress}: ${humanError(error)}`);
+    });
+    return launch;
+  }
   if (!launchHydrationPromises.has(launchAddress)) {
     launchHydrationPromises.set(launchAddress, (async () => {
       try {
@@ -2247,11 +2336,17 @@ async function ensureLaunchApiState(launchAddress) {
   return launchHydrationPromises.get(launchAddress);
 }
 
+function lockersAllHaveSnapshots(launchAddress) {
+  const lockers = state.launchLockers[launchAddress] || [];
+  return lockers.every((locker) => Boolean(state.lockers[locker]?.balanceSnapshots?.[launchAddress]?.refreshedAt));
+}
+
 function lockerBalancesNeedRefresh(launchAddress) {
   if (LOCKER_BALANCE_REFRESH_MS < 0) return false;
   const lockers = state.launchLockers[launchAddress] || [];
   if (!lockers.length) return false;
   const now = Date.now();
+  if (now - (lockerBalanceAttemptedAt.get(launchAddress) || 0) < LOCKER_BALANCE_RETRY_MS) return false;
   return lockers.some((locker) => {
     const snapshot = state.lockers[locker]?.balanceSnapshots?.[launchAddress];
     if (!snapshot?.refreshedAt || !snapshot.position) return true;
@@ -2266,6 +2361,7 @@ async function refreshLockerBalancesForLaunch(launchAddress) {
   const lockers = state.launchLockers[launchAddress] || [];
   if (!lockers.length) return;
   if (lockerBalanceHydrationPromises.has(launchAddress)) return lockerBalanceHydrationPromises.get(launchAddress);
+  lockerBalanceAttemptedAt.set(launchAddress, Date.now());
   const promise = runLimited(lockers.map((locker) => async () => {
     await refreshLockerBalance(launchAddress, locker).catch((error) => {
       console.warn(`Locker balance refresh skipped for ${locker}: ${humanError(error)}`);
@@ -2721,9 +2817,10 @@ function ensureLogoSvgFile(tokenAddress) {
 function corsHeaders(req) {
   const origin = req.headers.origin || "";
   const allowAll = CORS_ALLOWED_ORIGINS.includes("*");
-  const allowedOrigin = allowAll ? "*" : originAllowed(origin) ? (origin || "*") : "null";
+  const allowedOrigin = allowAll ? "*" : originAllowed(origin) ? (origin || "*") : "";
   return {
-    "Access-Control-Allow-Origin": allowedOrigin,
+    // No header at all for an origin that isn't allowed ("null" would match sandboxed frames).
+    ...(allowedOrigin ? { "Access-Control-Allow-Origin": allowedOrigin } : {}),
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     ...(allowAll ? {} : { "Vary": "Origin" })
@@ -2738,7 +2835,8 @@ function originAllowed(origin) {
 function isLoopbackOrigin(origin) {
   try {
     const host = new URL(origin).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+    // URL keeps the brackets on an IPv6 hostname.
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   } catch {
     return false;
   }
@@ -2778,7 +2876,7 @@ function meta() {
 
 function rateLimitRequest(req) {
   if (HTTP_RATE_LIMIT_MAX <= 0) return null;
-  const key = clientIp(req);
+  const key = rateLimitKey(clientIp(req));
   const now = Date.now();
   const existing = rateLimitBuckets.get(key);
   const bucket = existing && existing.resetAt > now
@@ -2812,6 +2910,27 @@ function clientIp(req) {
     if (forwarded) return forwarded;
   }
   return normalizeIp(req.socket?.remoteAddress) || "unknown";
+}
+
+// One IPv6 user typically holds a whole /64, so per-address buckets would let
+// them rotate addresses freely. IPv4 (and IPv4-mapped IPv6) stays per address.
+function rateLimitKey(ip) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (isIP(ip) !== 6) return ip;
+  const address = ip.toLowerCase().split("%")[0];
+  const groupCount = (parts) => parts.reduce((count, part) => count + (part.includes(".") ? 2 : 1), 0);
+  const split = (text) => (text ? text.split(":") : []);
+  let groups;
+  if (address.includes("::")) {
+    const [head, tail] = address.split("::");
+    const headParts = split(head);
+    const tailParts = split(tail);
+    groups = [...headParts, ...Array(8 - groupCount(headParts) - groupCount(tailParts)).fill("0"), ...tailParts];
+  } else {
+    groups = split(address);
+  }
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }
 
 function isLoopbackAddress(value) {
@@ -2868,7 +2987,7 @@ function broadcast(event) {
   for (const client of clients) {
     if (client.launch && !eventForLaunch(event, client.launch)) continue;
     if (silentByDefault && !client.includeNoisyEvents) continue;
-    client.res.write(`event: activity\ndata: ${data}\n\n`);
+    sseWrite(client, `event: activity\ndata: ${data}\n\n`);
   }
   const wsMessage = JSON.stringify({ type: "activity", data: { event: activityDto(event), meta: meta() } });
   for (const client of wsClients) {
@@ -2878,8 +2997,24 @@ function broadcast(event) {
       wsClients.delete(client);
       continue;
     }
+    if (client.socket.bufferedAmount > MAX_STREAM_BUFFERED_BYTES) {
+      // Not reading: drop it rather than buffer without limit.
+      wsClients.delete(client);
+      client.socket.terminate();
+      continue;
+    }
     client.socket.send(wsMessage);
   }
+}
+
+function sseWrite(client, chunk) {
+  if (!clients.has(client)) return;
+  if (client.res.writableLength > MAX_STREAM_BUFFERED_BYTES) {
+    clients.delete(client);
+    client.res.destroy();
+    return;
+  }
+  client.res.write(chunk);
 }
 
 function summaryObject() {
