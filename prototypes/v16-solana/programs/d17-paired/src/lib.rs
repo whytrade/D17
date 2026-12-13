@@ -2,9 +2,12 @@
 //!
 //! A new token's fair sale, paired with an existing token (YOURSELF). Buyers pay USDC; each commit is swapped into
 //! YOURSELF the moment it comes in, through YOURSELF's own Meteora DAMM v2 pool. Everyone pays the same USDC price
-//! per token. Refunds pay back in YOURSELF. When the sale ends the raise opens a pool, token / YOURSELF, at the
-//! average price paid, and from then on anyone can burn tokens for their share of the pool's YOURSELF: the V16 burn,
-//! `pool YOURSELF x amount / tokens outside the pool`, which leaves the price where it was.
+//! per token. The sale runs in five equal rounds; take-backs (rounds 1-4) pay back in YOURSELF, never more than the
+//! commit's USDC at the worst rate the sale has seen, and if round 1 misses its minimum everyone gets back all the
+//! YOURSELF their commits bought. When the sale ends the raise opens a pool, token / YOURSELF, at the average price
+//! paid. The creator gets none of the token: a share of the raise in YOURSELF, vesting from the pool's opening, and
+//! the pool's fees, in YOURSELF. Anyone can burn tokens for their share of the pool's YOURSELF and the same share of
+//! the creator's unvested pay: the V16 burn, which leaves the price where it was.
 
 use anchor_lang::prelude::*;
 use anchor_spl::associated_token::AssociatedToken;
@@ -16,6 +19,40 @@ declare_program!(cp_amm);
 const BPS: u64 = 10_000;
 /// The test faucet's most per call, in whole tokens.
 const FAUCET_MAX: u64 = 1_000;
+/// The sale's rounds, of equal length; take-backs are open in all but the last.
+const ROUNDS: i64 = 5;
+
+/// The real mints and YOURSELF's pool, fixed in a mainnet build. A local or devnet build has none fixed: a launch
+/// takes the test mints and pool it is given (scripts/paired.mjs makes them).
+#[cfg(feature = "mainnet")]
+mod pinned {
+    use anchor_lang::prelude::Pubkey;
+    /// USDC, EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+    pub const QUOTE_MINT: Option<Pubkey> = Some(Pubkey::new_from_array([
+        198, 250, 122, 243, 190, 219, 173, 58, 61, 101, 243, 106, 171, 201, 116, 49, 177, 187, 228, 194, 210, 246, 224, 228, 124, 166, 2, 3, 69, 47, 93, 97,
+    ]));
+    /// YOURSELF, Etd4QU7PGuzh4ozkzzBBjMmySNkU21BZamB7qPR1xBLV
+    pub const BASE_MINT: Option<Pubkey> = Some(Pubkey::new_from_array([
+        206, 97, 82, 176, 161, 188, 6, 147, 8, 60, 220, 26, 170, 239, 90, 252, 8, 159, 76, 171, 159, 132, 0, 216, 129, 193, 186, 40, 181, 215, 48, 234,
+    ]));
+    // TODO: YOURSELF's DAMM v2 pool against USDC, which a commit swaps through in one hop. The only YOURSELF pool in
+    // the repos is HSk5DDQFgJpUpQfrrnUwZi5H21qv3q1YvwxiKqmueidS, YOURSELF / SOL, which a USDC commit can't use as
+    // `commit` is written (it would need USDC to SOL first). Put the right pool here, then remove the error.
+    compile_error!("mainnet: YOURSELF's pool (pinned::AMM_POOL) is not pinned yet; see the TODO above it");
+    pub const AMM_POOL: Option<Pubkey> = None;
+}
+#[cfg(not(feature = "mainnet"))]
+mod pinned {
+    use anchor_lang::prelude::Pubkey;
+    pub const QUOTE_MINT: Option<Pubkey> = None;
+    pub const BASE_MINT: Option<Pubkey> = None;
+    pub const AMM_POOL: Option<Pubkey> = None;
+}
+
+/// True when `key` is the address fixed for this build, or nothing is fixed.
+fn pinned_ok(key: Pubkey, want: Option<Pubkey>) -> bool {
+    want.map_or(true, |w| w == key)
+}
 
 #[program]
 pub mod d17_paired {
@@ -23,7 +60,8 @@ pub mod d17_paired {
 
     /// Devnet only: anyone mints themselves test tokens of a mint whose authority is this program's faucet.
     pub fn faucet(ctx: Context<Faucet>, amount: u64) -> Result<()> {
-        let most = FAUCET_MAX.checked_mul(10u64.pow(ctx.accounts.mint.decimals as u32)).unwrap();
+        let unit = 10u64.checked_pow(ctx.accounts.mint.decimals as u32).ok_or(PairedError::Math)?;
+        let most = FAUCET_MAX.checked_mul(unit).ok_or(PairedError::Math)?;
         require!(amount > 0 && amount <= most, PairedError::FaucetAmount);
         let seeds: &[&[u8]] = &[b"faucet", &[ctx.bumps.faucet]];
         token::mint_to(
@@ -36,14 +74,15 @@ pub mod d17_paired {
         )
     }
 
-    /// A creator sets up a launch: the token is minted whole into the launch's vault (the sale, the pool's side and
-    /// the creator's allocation), with the rules fixed from here on.
+    /// A creator sets up a launch: the token is minted whole into the launch's vault (the sale and the pool's side;
+    /// none of it is the creator's), with the rules fixed from here on.
     pub fn create_launch(ctx: Context<CreateLaunch>, args: LaunchArgs) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        require!(args.start >= now - 60 && args.end > args.start, PairedError::Schedule);
+        require!(args.start >= now.saturating_sub(60) && args.end > args.start, PairedError::Schedule);
         require!(args.sale_tokens > 0 && args.pool_tokens >= args.sale_tokens, PairedError::Split);
-        require!(args.protocol_bps <= 200 && args.treasury_bps <= 1_000 && args.refund_bps <= 2_500 && args.swap_fee_bps <= 1_000, PairedError::Fees);
-        let total = args.sale_tokens.checked_add(args.pool_tokens).and_then(|x| x.checked_add(args.creator_tokens)).ok_or(PairedError::Split)?;
+        require!(args.protocol_bps <= 200 && args.creator_bps <= 1_000 && args.refund_bps <= 2_500 && args.swap_fee_bps <= 1_000, PairedError::Fees);
+        require!(args.vest_seconds <= i64::MAX as u64, PairedError::Schedule);
+        let total = add(args.sale_tokens, args.pool_tokens)?;
 
         let l = &mut ctx.accounts.launch;
         l.creator = ctx.accounts.creator.key();
@@ -56,10 +95,9 @@ pub mod d17_paired {
         l.end = args.end;
         l.sale_tokens = args.sale_tokens;
         l.pool_tokens = args.pool_tokens;
-        l.creator_tokens = args.creator_tokens;
         l.min_raise = args.min_raise;
         l.protocol_bps = args.protocol_bps;
-        l.treasury_bps = args.treasury_bps;
+        l.creator_bps = args.creator_bps;
         l.refund_bps = args.refund_bps;
         l.swap_fee_bps = args.swap_fee_bps;
         l.vest_seconds = args.vest_seconds.max(1);
@@ -78,11 +116,14 @@ pub mod d17_paired {
     }
 
     /// Commit USDC: it is swapped into YOURSELF at once, in YOURSELF's own pool, and the position records both.
+    /// After round 1, only if round 1 reached its minimum.
     pub fn commit(ctx: Context<Commit>, usdc: u64, min_base: u64) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.launch;
         require!(!l.finalized && now >= l.start && now < l.end, PairedError::NotOpen);
         require!(usdc > 0, PairedError::Zero);
+        let in_round1 = now < round_end(l, 0);
+        require!(in_round1 || l.round1_usdc >= l.min_raise, PairedError::Missed);
 
         token::transfer(
             CpiContext::new(
@@ -129,87 +170,93 @@ pub mod d17_paired {
             p.launch = ctx.accounts.launch.key();
             p.bump = ctx.bumps.position;
         }
-        p.usdc = p.usdc.checked_add(usdc).unwrap();
-        p.base = p.base.checked_add(got).unwrap();
+        p.usdc = add(p.usdc, usdc)?;
+        p.base = add(p.base, got)?;
         let l = &mut ctx.accounts.launch;
-        l.usdc_in = l.usdc_in.checked_add(usdc).unwrap();
-        l.base_in = l.base_in.checked_add(got).unwrap();
-        l.commits = l.commits.checked_add(1).unwrap();
+        l.usdc_in = add(l.usdc_in, usdc)?;
+        l.base_in = add(l.base_in, got)?;
+        l.commits = add(l.commits, 1)?;
+        if in_round1 {
+            l.round1_usdc = add(l.round1_usdc, usdc)?;
+        }
+        /* the worst rate seen: the fewest YOURSELF a USDC has bought (got / usdc below worst_base / worst_usdc) */
+        // SPEC? "worst rate" read as the fewest YOURSELF per USDC any commit so far has bought, taken-back ones included
+        if l.worst_usdc == 0 || (got as u128) * (l.worst_usdc as u128) < (l.worst_base as u128) * (usdc as u128) {
+            l.worst_base = got;
+            l.worst_usdc = usdc;
+        }
         Ok(())
     }
 
-    /// Take it back, in YOURSELF: during the sale less the refund cost (which stays for the pool); after a launch
-    /// that missed its minimum, all of it, the cost included.
+    /// Take it back, in YOURSELF. In rounds 1-4: the lower of what the commits bought and their USDC at the worst
+    /// rate the sale has seen, less the refund cost; what is held back (the cost and anything over that) stays for
+    /// the pool. After a launch whose round 1 missed its minimum: all the YOURSELF the commits bought, including
+    /// whatever earlier take-backs held back.
     pub fn refund(ctx: Context<Refund>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.launch;
         let p = &ctx.accounts.position;
-        let (back, cost) = if l.failed {
-            (p.base.checked_add(p.cost).unwrap(), 0)
+        let (back, kept) = if l.failed {
+            (add(p.base, p.cost)?, 0)
         } else {
-            require!(!l.finalized && now < l.end, PairedError::NotOpen);
-            let cost = mul_div(p.base, l.refund_bps as u64, BPS);
-            (p.base - cost, cost)
+            // SPEC? take-backs are open all through rounds 1-4 (no separate window after each round)
+            require!(!l.finalized && now < round_end(l, ROUNDS - 2), PairedError::NotOpen);
+            require!(now < round_end(l, 0) || l.round1_usdc >= l.min_raise, PairedError::Missed);
+            // SPEC? the cost is refund_bps of the capped amount, one rate for rounds 1-4
+            let cap = mul_div(p.usdc, l.worst_base, l.worst_usdc)?.min(p.base);
+            let back = sub(cap, mul_div(cap, l.refund_bps as u64, BPS)?)?;
+            (back, sub(p.base, back)?)
         };
         require!(back > 0, PairedError::Zero);
-        let mint_key = l.token_mint;
-        let seeds: &[&[u8]] = &[b"launch", mint_key.as_ref(), &[l.bump]];
-        token::transfer(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.key(),
-                Transfer { from: ctx.accounts.base_vault.to_account_info(), to: ctx.accounts.user_base.to_account_info(), authority: ctx.accounts.launch.to_account_info() },
-                &[seeds],
-            ),
-            back,
-        )?;
+        send_tokens(&ctx.accounts.token_program, &ctx.accounts.base_vault, &ctx.accounts.user_base, &ctx.accounts.launch, back)?;
         let (usdc, base) = (p.usdc, p.base);
         let l = &mut ctx.accounts.launch;
         let p = &mut ctx.accounts.position;
         if l.failed {
             p.cost = 0;
         } else {
-            l.usdc_in -= usdc;
-            l.base_in -= base;
-            l.costs = l.costs.checked_add(cost).unwrap();
-            p.cost = p.cost.checked_add(cost).unwrap();
+            if now < round_end(l, 0) {
+                l.round1_usdc = sub(l.round1_usdc, usdc)?;
+            }
+            l.usdc_in = sub(l.usdc_in, usdc)?;
+            l.base_in = sub(l.base_in, base)?;
+            l.costs = add(l.costs, kept)?;
+            p.cost = add(p.cost, kept)?;
         }
         p.usdc = 0;
         p.base = 0;
         Ok(())
     }
 
-    /// After the sale, anyone: the fees go out (D17's, the creator's), the pool opens at the average price paid, and
-    /// the pool tokens it does not need are burned. Short of the minimum, the launch is cancelled instead.
+    /// After the sale, anyone: D17's fee goes out, the creator's pay is set aside to vest, the pool opens at the
+    /// average price paid, and the pool tokens it does not need are burned. If round 1 missed its minimum (which can
+    /// be called as soon as round 1 is over), or nothing is left in, the launch is cancelled instead.
     pub fn finalize(ctx: Context<Finalize>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.launch;
-        require!(!l.finalized && now >= l.end, PairedError::NotOver);
-        if l.usdc_in < l.min_raise || l.base_in == 0 {
+        // SPEC? the minimum is round 1's USDC at round 1's end, net of take-backs made in round 1; nothing later counts
+        let missed = now >= round_end(l, 0) && l.round1_usdc < l.min_raise;
+        require!(!l.finalized && (now >= l.end || missed), PairedError::NotOver);
+        if missed || l.base_in == 0 {
             let l = &mut ctx.accounts.launch;
             l.finalized = true;
             l.failed = true;
             return Ok(());
         }
-        let fee = mul_div(l.base_in, l.protocol_bps as u64, BPS);
-        let treasury = mul_div(l.base_in, l.treasury_bps as u64, BPS);
-        let pool_base = l.base_in - fee - treasury + l.costs;
-        /* the opening price is the average price paid, in YOURSELF: base_in / sale_tokens */
-        let pool_tokens = mul_div(pool_base, l.sale_tokens, l.base_in).min(l.pool_tokens);
-        let unused = l.pool_tokens - pool_tokens;
+        let fee = mul_div(l.base_in, l.protocol_bps as u64, BPS)?;
+        // SPEC? the creator's share is creator_bps of the YOURSELF bought by the commits still in (not of costs)
+        let pay = mul_div(l.base_in, l.creator_bps as u64, BPS)?;
+        let pool_base = add(sub(sub(l.base_in, fee)?, pay)?, l.costs)?;
+        /* the opening price is the average price paid, in YOURSELF: base_in / sale_tokens (worked in u128 and capped
+           at pool_tokens before narrowing, so it can't overflow) */
+        let pool_tokens = ((pool_base as u128) * (l.sale_tokens as u128) / (l.base_in as u128)).min(l.pool_tokens as u128) as u64;
+        let unused = sub(l.pool_tokens, pool_tokens)?;
+        let vest_end = now.checked_add(l.vest_seconds as i64).ok_or(PairedError::Math)?;
         let mint_key = l.token_mint;
         let seeds: &[&[u8]] = &[b"launch", mint_key.as_ref(), &[l.bump]];
         let a = &ctx.accounts;
-        for (to, amount) in [(&a.fee_base, fee), (&a.creator_base, treasury)] {
-            if amount > 0 {
-                token::transfer(
-                    CpiContext::new_with_signer(
-                        a.token_program.key(),
-                        Transfer { from: a.base_vault.to_account_info(), to: to.to_account_info(), authority: a.launch.to_account_info() },
-                        &[seeds],
-                    ),
-                    amount,
-                )?;
-            }
+        if fee > 0 {
+            send_tokens(&a.token_program, &a.base_vault, &a.fee_base, &a.launch, fee)?;
         }
         if unused > 0 {
             token::burn(
@@ -226,6 +273,10 @@ pub mod d17_paired {
         l.opened_at = now;
         l.pool_base = pool_base;
         l.pool_token_reserve = pool_tokens;
+        l.pay = pay;
+        l.pay_unvested = pay;
+        l.pay_at = now;
+        l.vest_end = vest_end;
         Ok(())
     }
 
@@ -235,35 +286,50 @@ pub mod d17_paired {
         let p = &ctx.accounts.position;
         require!(l.finalized && !l.failed, PairedError::NotOver);
         require!(!p.claimed && p.usdc > 0, PairedError::Zero);
-        let tokens = mul_div(l.sale_tokens, p.usdc, l.usdc_in);
+        let tokens = mul_div(l.sale_tokens, p.usdc, l.usdc_in)?;
         send_tokens(&ctx.accounts.token_program, &ctx.accounts.token_vault, &ctx.accounts.user_token, &ctx.accounts.launch, tokens)?;
         ctx.accounts.position.claimed = true;
         Ok(())
     }
 
-    /// The creator's allocation, unlocking in a straight line from the pool's opening.
+    /// The creator's pay, in YOURSELF: what has vested of their share of the raise (a straight line from the pool's
+    /// opening, less what burns have forfeited), and the pool's fees so far.
     pub fn claim_creator(ctx: Context<ClaimCreator>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.launch;
         require!(l.finalized && !l.failed, PairedError::NotOver);
-        let gone = (now - l.opened_at).max(0) as u64;
-        let vested = if gone >= l.vest_seconds { l.creator_tokens } else { mul_div(l.creator_tokens, gone, l.vest_seconds) };
-        let due = vested - l.creator_claimed;
+        vest(&mut ctx.accounts.launch, now)?;
+        let l = &ctx.accounts.launch;
+        // SPEC? the pool's fees are the creator's at once, not vested
+        let due = add(l.pay_vested, l.fees)?;
         require!(due > 0, PairedError::Zero);
-        send_tokens(&ctx.accounts.token_program, &ctx.accounts.token_vault, &ctx.accounts.creator_token, &ctx.accounts.launch, due)?;
-        ctx.accounts.launch.creator_claimed = vested;
+        send_tokens(&ctx.accounts.token_program, &ctx.accounts.base_vault, &ctx.accounts.creator_base, &ctx.accounts.launch, due)?;
+        let l = &mut ctx.accounts.launch;
+        l.pay_vested = 0;
+        l.fees = 0;
         Ok(())
     }
 
-    /// Trade against the pool (token / YOURSELF, constant product, the fee left in the pool). `buy`: YOURSELF in.
+    /// Trade against the pool (token / YOURSELF, constant product). The fee is always taken in YOURSELF and kept
+    /// apart for the creator: off the YOURSELF in on a buy, off the YOURSELF out on a sell. `buy`: YOURSELF in.
     pub fn swap(ctx: Context<Swap>, amount_in: u64, min_out: u64, buy: bool) -> Result<()> {
         let l = &ctx.accounts.launch;
         require!(l.finalized && !l.failed, PairedError::NotOver);
         require!(amount_in > 0, PairedError::Zero);
-        let (r_in, r_out) = if buy { (l.pool_base, l.pool_token_reserve) } else { (l.pool_token_reserve, l.pool_base) };
-        let net = mul_div(amount_in, BPS - l.swap_fee_bps as u64, BPS);
-        let out = mul_div(r_out, net, r_in.checked_add(net).unwrap());
-        require!(out >= min_out && out > 0 && out < r_out, PairedError::Slippage);
+        let keep = sub(BPS, l.swap_fee_bps as u64)?;
+        /* the YOURSELF that goes into or out of the pool, the fee, and what the user gets */
+        let (pool_moved, fee, out) = if buy {
+            let net = mul_div(amount_in, keep, BPS)?;
+            let out = mul_div(l.pool_token_reserve, net, add(l.pool_base, net)?)?;
+            require!(out < l.pool_token_reserve, PairedError::Slippage);
+            (net, sub(amount_in, net)?, out)
+        } else {
+            let gross = mul_div(l.pool_base, amount_in, add(l.pool_token_reserve, amount_in)?)?;
+            require!(gross < l.pool_base, PairedError::Slippage);
+            let out = mul_div(gross, keep, BPS)?;
+            (gross, sub(gross, out)?, out)
+        };
+        require!(out >= min_out && out > 0, PairedError::Slippage);
         let a = &ctx.accounts;
         let (user_in, vault_in, vault_out, user_out) = if buy {
             (&a.user_base, &a.base_vault, &a.token_vault, &a.user_token)
@@ -277,24 +343,35 @@ pub mod d17_paired {
         send_tokens(&a.token_program, vault_out, user_out, &a.launch, out)?;
         let l = &mut ctx.accounts.launch;
         if buy {
-            l.pool_base += amount_in;
-            l.pool_token_reserve -= out;
+            l.pool_base = add(l.pool_base, pool_moved)?;
+            l.pool_token_reserve = sub(l.pool_token_reserve, out)?;
         } else {
-            l.pool_token_reserve += amount_in;
-            l.pool_base -= out;
+            l.pool_token_reserve = add(l.pool_token_reserve, amount_in)?;
+            l.pool_base = sub(l.pool_base, pool_moved)?;
         }
+        l.fees = add(l.fees, fee)?;
         Ok(())
     }
 
-    /// The V16 burn: burn tokens for their share of the pool's YOURSELF, pool YOURSELF x amount / tokens outside the
-    /// pool. The pool's own tokens go down by the same share, so the price does not move.
+    /// The V16 burn: burning n tokens out of the S outside the pool pays n/S of the pool's YOURSELF plus n/S of the
+    /// creator's unvested pay (which they forfeit). The pool's own tokens go down by the same n/S, so the price does
+    /// not move; the last burner takes what is left.
     pub fn burn(ctx: Context<BurnForBase>, amount: u64, min_out: u64) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.launch;
         require!(l.finalized && !l.failed, PairedError::NotOver);
         require!(amount > 0, PairedError::Zero);
-        let outside = ctx.accounts.token_mint.supply - l.pool_token_reserve;
-        let out = mul_div(l.pool_base, amount, outside);
-        let pool_cut = mul_div(l.pool_token_reserve, amount, outside);
+        vest(&mut ctx.accounts.launch, now)?;
+        let l = &ctx.accounts.launch;
+        /* S, every token not in the pool. The creator has none, and the pool tokens the open didn't need were burned
+           then, so this is the buyers' tokens, claimed or still to claim (a buyer who hasn't claimed yet still owns
+           a share, so they count), plus whatever the pool has sold since */
+        let outside = sub(ctx.accounts.token_mint.supply, l.pool_token_reserve)?;
+        require!(amount <= outside, PairedError::Zero);
+        let from_pool = mul_div(l.pool_base, amount, outside)?;
+        let forfeit = mul_div(l.pay_unvested, amount, outside)?;
+        let pool_cut = mul_div(l.pool_token_reserve, amount, outside)?;
+        let out = add(from_pool, forfeit)?;
         require!(out >= min_out && out > 0, PairedError::Slippage);
         let a = &ctx.accounts;
         token::burn(
@@ -315,19 +392,55 @@ pub mod d17_paired {
         }
         send_tokens(&a.token_program, &a.base_vault, &a.user_base, &a.launch, out)?;
         let l = &mut ctx.accounts.launch;
-        l.pool_base -= out;
-        l.pool_token_reserve -= pool_cut;
-        l.burned = l.burned.checked_add(amount).unwrap();
+        l.pool_base = sub(l.pool_base, from_pool)?;
+        l.pool_token_reserve = sub(l.pool_token_reserve, pool_cut)?;
+        l.pay_unvested = sub(l.pay_unvested, forfeit)?;
+        l.pay_forfeited = add(l.pay_forfeited, forfeit)?;
+        l.burned = add(l.burned, amount)?;
         Ok(())
     }
 }
 
-/// x * y / z, rounded down, in 128 bits.
-fn mul_div(x: u64, y: u64, z: u64) -> u64 {
+/// x * y / z, rounded down, in 128 bits; 0 when z is 0, an error if it doesn't fit.
+fn mul_div(x: u64, y: u64, z: u64) -> Result<u64> {
     if z == 0 {
-        return 0;
+        return Ok(0);
     }
-    ((x as u128) * (y as u128) / (z as u128)) as u64
+    Ok(u64::try_from((x as u128) * (y as u128) / (z as u128)).map_err(|_| PairedError::Math)?)
+}
+
+/// a + b, or an error.
+fn add(a: u64, b: u64) -> Result<u64> {
+    Ok(a.checked_add(b).ok_or(PairedError::Math)?)
+}
+
+/// a - b, or an error.
+fn sub(a: u64, b: u64) -> Result<u64> {
+    Ok(a.checked_sub(b).ok_or(PairedError::Math)?)
+}
+
+/// When round `i` (0 to 4) ends: the sale cut into five equal rounds.
+fn round_end(l: &Launch, i: i64) -> i64 {
+    let span = (l.end as i128) - (l.start as i128);
+    ((l.start as i128) + span * ((i + 1) as i128) / (ROUNDS as i128)) as i64
+}
+
+/// The creator's pay that has vested since it was last looked at moves from unvested to vested: unvested pay falls
+/// in a straight line to nothing at the vest's end, so a burn's forfeit comes only out of what was still to come.
+fn vest(l: &mut Launch, now: i64) -> Result<()> {
+    if now <= l.pay_at {
+        return Ok(());
+    }
+    let moved = if now >= l.vest_end {
+        l.pay_unvested
+    } else {
+        /* pay_at < now < vest_end here, so both spans are positive */
+        mul_div(l.pay_unvested, (now - l.pay_at) as u64, (l.vest_end - l.pay_at) as u64)?
+    };
+    l.pay_unvested = sub(l.pay_unvested, moved)?;
+    l.pay_vested = add(l.pay_vested, moved)?;
+    l.pay_at = now;
+    Ok(())
 }
 
 /// Tokens out of one of the launch's vaults, the launch signing.
@@ -341,15 +454,16 @@ fn send_tokens<'info>(program: &Program<'info, Token>, from: &Account<'info, Tok
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
 pub struct LaunchArgs {
+    /// the sale, cut into five equal rounds
     pub start: i64,
     pub end: i64,
     pub sale_tokens: u64,
     pub pool_tokens: u64,
-    pub creator_tokens: u64,
-    /// in USDC base units
+    /// round 1's minimum, in USDC base units
     pub min_raise: u64,
     pub protocol_bps: u16,
-    pub treasury_bps: u16,
+    /// the creator's share of the raise, paid in YOURSELF and vesting from the pool's opening
+    pub creator_bps: u16,
     pub refund_bps: u16,
     pub swap_fee_bps: u16,
     pub vest_seconds: u64,
@@ -370,17 +484,21 @@ pub struct Launch {
     pub end: i64,
     pub sale_tokens: u64,
     pub pool_tokens: u64,
-    pub creator_tokens: u64,
     pub min_raise: u64,
     pub protocol_bps: u16,
-    pub treasury_bps: u16,
+    pub creator_bps: u16,
     pub refund_bps: u16,
     pub swap_fee_bps: u16,
     pub vest_seconds: u64,
     /// USDC paid and YOURSELF bought by the commits still in
     pub usdc_in: u64,
     pub base_in: u64,
-    /// refund costs kept for the pool (YOURSELF)
+    /// round 1's USDC, net of round 1's take-backs: what its minimum is checked against
+    pub round1_usdc: u64,
+    /// the worst rate seen, as one commit's YOURSELF bought for its USDC
+    pub worst_base: u64,
+    pub worst_usdc: u64,
+    /// YOURSELF take-backs held back (their cost and anything over the cap), kept for the pool
     pub costs: u64,
     pub commits: u64,
     pub finalized: bool,
@@ -389,7 +507,16 @@ pub struct Launch {
     /// the pool: its YOURSELF and its tokens
     pub pool_base: u64,
     pub pool_token_reserve: u64,
-    pub creator_claimed: u64,
+    /// the creator's pay in YOURSELF: all of it, still to vest, vested and not yet claimed, forfeited by burns
+    pub pay: u64,
+    pub pay_unvested: u64,
+    pub pay_vested: u64,
+    pub pay_forfeited: u64,
+    /// when pay_unvested was last brought up to date, and when the vest ends
+    pub pay_at: i64,
+    pub vest_end: i64,
+    /// the pool's fees, in YOURSELF, not yet claimed by the creator
+    pub fees: u64,
     pub burned: u64,
     pub bump: u8,
 }
@@ -401,7 +528,7 @@ pub struct Position {
     pub launch: Pubkey,
     pub usdc: u64,
     pub base: u64,
-    /// refund costs paid, returned if the launch is cancelled
+    /// YOURSELF take-backs held back from this position, all returned if the launch is cancelled
     pub cost: u64,
     pub claimed: bool,
     pub bump: u8,
@@ -431,10 +558,15 @@ pub struct CreateLaunch<'info> {
     pub launch: Account<'info, Launch>,
     #[account(init, payer = creator, mint::decimals = 6, mint::authority = launch)]
     pub token_mint: Account<'info, Mint>,
+    /// USDC (fixed in a mainnet build)
+    #[account(constraint = pinned_ok(quote_mint.key(), pinned::QUOTE_MINT) @ PairedError::NotPinned)]
     pub quote_mint: Account<'info, Mint>,
+    /// YOURSELF (fixed in a mainnet build)
+    #[account(constraint = pinned_ok(base_mint.key(), pinned::BASE_MINT) @ PairedError::NotPinned)]
     pub base_mint: Account<'info, Mint>,
-    /// CHECK: YOURSELF's DAMM v2 pool, owned by that program; recorded so commits can only swap through it
-    #[account(owner = cp_amm::ID)]
+    /// CHECK: YOURSELF's DAMM v2 pool, owned by that program (fixed in a mainnet build); recorded so commits can only
+    /// swap through it
+    #[account(owner = cp_amm::ID, constraint = pinned_ok(amm_pool.key(), pinned::AMM_POOL) @ PairedError::NotPinned)]
     pub amm_pool: UncheckedAccount<'info>,
     #[account(init, payer = creator, associated_token::mint = token_mint, associated_token::authority = launch)]
     pub token_vault: Account<'info, TokenAccount>,
@@ -523,11 +655,6 @@ pub struct Finalize<'info> {
     pub fee_receiver: UncheckedAccount<'info>,
     #[account(init_if_needed, payer = payer, associated_token::mint = base_mint, associated_token::authority = fee_receiver)]
     pub fee_base: Account<'info, TokenAccount>,
-    /// CHECK: the creator, as recorded
-    #[account(address = launch.creator)]
-    pub creator: UncheckedAccount<'info>,
-    #[account(init_if_needed, payer = payer, associated_token::mint = base_mint, associated_token::authority = creator)]
-    pub creator_base: Account<'info, TokenAccount>,
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
@@ -555,13 +682,13 @@ pub struct Claim<'info> {
 pub struct ClaimCreator<'info> {
     #[account(mut, address = launch.creator)]
     pub creator: Signer<'info>,
-    #[account(mut, has_one = token_mint, has_one = creator)]
+    #[account(mut, has_one = creator, has_one = base_mint)]
     pub launch: Account<'info, Launch>,
-    pub token_mint: Account<'info, Mint>,
-    #[account(mut, associated_token::mint = token_mint, associated_token::authority = launch)]
-    pub token_vault: Account<'info, TokenAccount>,
-    #[account(init_if_needed, payer = creator, associated_token::mint = token_mint, associated_token::authority = creator)]
-    pub creator_token: Account<'info, TokenAccount>,
+    pub base_mint: Account<'info, Mint>,
+    #[account(mut, associated_token::mint = base_mint, associated_token::authority = launch)]
+    pub base_vault: Account<'info, TokenAccount>,
+    #[account(init_if_needed, payer = creator, associated_token::mint = base_mint, associated_token::authority = creator)]
+    pub creator_base: Account<'info, TokenAccount>,
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
@@ -630,4 +757,10 @@ pub enum PairedError {
     Swap,
     #[msg("less out than the minimum")]
     Slippage,
+    #[msg("round 1 missed its minimum: finalize, then take it all back")]
+    Missed,
+    #[msg("a number went out of range")]
+    Math,
+    #[msg("not the mint or pool this build is fixed to")]
+    NotPinned,
 }

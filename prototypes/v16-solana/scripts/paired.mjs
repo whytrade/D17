@@ -103,17 +103,19 @@ async function faucet(user, mint, amount) {
     .signers([user]).rpc()
 }
 
-async function createLaunch(d, { symbol, name, seconds, minRaise, sale = 100_000_000n, creator = 10_000_000n }) {
+/** A launch over `seconds`, cut into five equal rounds; `minRaise` (whole USDC) is round 1's minimum. The creator gets
+    none of the token: 2% of the raise in YOURSELF, vesting over `vest` seconds, and the pool's fees. */
+async function createLaunch(d, { symbol, name, seconds, minRaise, sale = 100_000_000n, vest = 30 * 86400 }) {
   const mint = Keypair.generate()
   const launch = launchOf(mint.publicKey)
   const t = await now()
   const D6 = 1_000_000n
   await program.methods.createLaunch({
-    start: new BN(t - 5), end: new BN(t + seconds),
-    saleTokens: new BN((sale * D6).toString()), poolTokens: new BN((sale * D6).toString()), creatorTokens: new BN((creator * D6).toString()),
+    start: new BN(t - 1), end: new BN(t - 1 + seconds),
+    saleTokens: new BN((sale * D6).toString()), poolTokens: new BN((sale * D6).toString()),
     minRaise: new BN((BigInt(minRaise) * D6).toString()),
-    protocolBps: 50, treasuryBps: 200, refundBps: 100, swapFeeBps: 100,
-    vestSeconds: new BN(30 * 86400), feeReceiver: key(d.feeReceiver),
+    protocolBps: 50, creatorBps: 200, refundBps: 100, swapFeeBps: 100,
+    vestSeconds: new BN(vest), feeReceiver: key(d.feeReceiver),
   }).accountsPartial({
     creator: payer.publicKey, launch, tokenMint: mint.publicKey, quoteMint: key(d.usdc), baseMint: key(d.yourself), ammPool: key(d.pool),
     tokenVault: ata(mint.publicKey, launch), quoteVault: ata(key(d.usdc), launch), baseVault: ata(key(d.yourself), launch),
@@ -155,12 +157,28 @@ const finalize = (d, l) => {
     payer: payer.publicKey, launch, tokenMint: key(l.mint), baseMint: key(d.yourself),
     tokenVault: ata(key(l.mint), launch), baseVault: ata(key(d.yourself), launch),
     feeReceiver: key(d.feeReceiver), feeBase: ata(key(d.yourself), key(d.feeReceiver)),
-    creator: payer.publicKey, creatorBase: ata(key(d.yourself), payer.publicKey),
   }).preInstructions([cu]).rpc()
+}
+/* the creator (the payer here) collects their vested pay and the pool's fees, in YOURSELF */
+const claimCreator = (d, l) => {
+  const launch = key(l.launch)
+  return program.methods.claimCreator().accountsPartial({
+    creator: payer.publicKey, launch, baseMint: key(d.yourself),
+    baseVault: ata(key(d.yourself), launch), creatorBase: ata(key(d.yourself), payer.publicKey),
+  }).rpc()
 }
 
 const bal = async a => { try { return (await getAccount(conn, a)).amount } catch { return 0n } }
 const launchState = l => program.account.launch.fetch(key(l.launch))
+/** when round `i` (0-4) of a launch ends, as the program works it out */
+const roundEnd = (L, i) => L.start.toNumber() + Math.floor((L.end.toNumber() - L.start.toNumber()) * (i + 1) / 5)
+const waitUntil = async t => { while ((await now()) < t) await sleep(1000) }
+/** what a take-back in rounds 1-4 pays: the lower of its YOURSELF and its USDC at the worst rate seen, less 1% */
+const takeBack = (L, p) => {
+  const worst = big(p.usdc) * big(L.worstBase) / big(L.worstUsdc)
+  const cap = worst < big(p.base) ? worst : big(p.base)
+  return cap - cap * 100n / 10_000n
+}
 
 async function fund(n, sol) {
   const users = Array.from({ length: n }, () => Keypair.generate())
@@ -179,47 +197,54 @@ function check(cond, what) {
 async function demo() {
   const d = await setup()
   const usdc = key(d.usdc), yourself = key(d.yourself)
-  const [a, b, c] = await fund(3, 2)
-  for (const u of [a, b, c]) for (let i = 0; i < 3; i++) await faucet(u, usdc, 1_000_000_000n)
+  const [a, b, c, e] = await fund(4, 2)
+  for (const u of [a, b, c, e]) for (let i = 0; i < 3; i++) await faucet(u, usdc, 1_000_000_000n)
   check(await bal(ata(usdc, a.publicKey)) === 3_000_000_000n, 'the faucet gives 1,000 test USDC a call')
 
-  const live = await createLaunch(d, { symbol: 'WREN', name: 'Wren', seconds: 25, minRaise: 1_000 })
-  const missed = await createLaunch(d, { symbol: 'LARK', name: 'Lark', seconds: 25, minRaise: 100_000 })
+  /* 100 seconds each: five rounds of 20 */
+  const live = await createLaunch(d, { symbol: 'WREN', name: 'Wren', seconds: 100, minRaise: 1_000 })
+  const missed = await createLaunch(d, { symbol: 'LARK', name: 'Lark', seconds: 100, minRaise: 100_000 })
 
   const amm = new CpAmm(conn)
   const before = await amm.fetchPoolState(key(d.pool))
+  await commit(d, a, missed, 200_000_000n)
+  await commit(d, e, live, 1_000_000_000n)
   await commit(d, a, live, 1_000_000_000n)
   await commit(d, b, live, 1_500_000_000n)
   await commit(d, c, live, 500_000_000n)
-  await commit(d, a, missed, 200_000_000n)
   const after = await amm.fetchPoolState(key(d.pool))
   check(after.sqrtPrice.gt(before.sqrtPrice), "each commit buys YOURSELF in YOURSELF's own pool, so its price goes up")
 
   let L = await launchState(live)
-  const pc = await program.account.position.fetch(positionOf(key(live.launch), c.publicKey))
   console.log(`  WREN sale: ${fmt(big(L.usdcIn), 6)} USDC in, ${fmt(big(L.baseIn), 9)} YOURSELF bought`)
+  const pe = await program.account.position.fetch(positionOf(key(live.launch), e.publicKey))
+  const eWant = takeBack(L, pe)
+  await refund(d, e, live)
+  check(await bal(ata(yourself, e.publicKey)) === eWant && eWant < big(pe.base) - big(pe.base) / 100n,
+    "the first buyer's take-back is capped at its USDC times the worst rate seen (later commits bought fewer YOURSELF a USDC), less 1%")
+  L = await launchState(live)
+  const pc = await program.account.position.fetch(positionOf(key(live.launch), c.publicKey))
   await refund(d, c, live)
-  const cBack = await bal(ata(yourself, c.publicKey))
-  check(cBack === big(pc.base) - big(pc.base) / 100n, 'a refund during the sale pays back in YOURSELF, less 1%')
+  check(await bal(ata(yourself, c.publicKey)) === takeBack(L, pc) && takeBack(L, pc) === big(pc.base) - big(pc.base) / 100n,
+    'the last buyer bought at the worst rate, so its take-back is all its YOURSELF less 1%')
 
-  const t = await now()
-  const end = (await launchState(live)).end.toNumber()
-  if (end > t) await sleep((end - t + 2) * 1000)
-  while ((await now()) < end) await sleep(1000)
-
+  const M = await launchState(missed)
+  await waitUntil(roundEnd(M, 0))
   await finalize(d, missed)
-  check((await launchState(missed)).failed, 'LARK missed its minimum, so it is cancelled')
+  check((await launchState(missed)).failed, 'LARK missed round 1\'s minimum, so it is cancelled as soon as round 1 is over')
   const aBefore = await bal(ata(yourself, a.publicKey))
   const pm = await program.account.position.fetch(positionOf(key(missed.launch), a.publicKey))
   await refund(d, a, missed)
   check((await bal(ata(yourself, a.publicKey))) - aBefore === big(pm.base), 'the cancelled sale refunds all of it, in YOURSELF')
 
+  await waitUntil((await launchState(live)).end.toNumber())
   L = await launchState(live)
   const baseIn = big(L.baseIn), costs = big(L.costs)
   await finalize(d, live)
   L = await launchState(live)
-  const fee = baseIn * 50n / 10_000n, treasury = baseIn * 200n / 10_000n
-  check(big(L.poolBase) === baseIn - fee - treasury + costs, 'the pool gets the YOURSELF less D17 0.5% and the creator 2%, plus refund costs')
+  const fee = baseIn * 50n / 10_000n, pay = baseIn * 200n / 10_000n
+  check(big(L.poolBase) === baseIn - fee - pay + costs, "the pool gets the YOURSELF less D17's 0.5% and the creator's 2%, plus what take-backs held back")
+  check(big(L.pay) === pay && big(L.payUnvested) === pay, "the creator's 2% is set aside in YOURSELF, to vest from the pool's opening")
   check(await bal(ata(yourself, key(d.feeReceiver))) >= fee, "D17's 0.5% is paid in YOURSELF")
   const sale = big(L.saleTokens)
   const openPrice = Number(L.poolBase) / Number(L.poolTokenReserve)
@@ -235,13 +260,16 @@ async function demo() {
   const mint = await getMint(conn, key(live.mint))
   const outside = mint.supply - big(L.poolTokenReserve)
   const floorPer = Number(L.poolBase) / Number(outside)
-  console.log(`  burn pays ${(floorPer / paidPrice * 100).toFixed(2)} YOURSELF per 100 paid (creator holds ${fmt(big(L.creatorTokens), 6)} WREN)`)
+  console.log(`  burn pays ${(floorPer / paidPrice * 100).toFixed(2)} YOURSELF per 100 paid, plus a share of the creator's unvested ${fmt(big(L.payUnvested), 9)} YOURSELF`)
   const priceBefore = Number(L.poolBase) / Number(L.poolTokenReserve)
   const y0 = await bal(ata(yourself, a.publicKey))
   await burn(d, a, live, ta / 2n)
   const got = (await bal(ata(yourself, a.publicKey))) - y0
-  check(got === big(L.poolBase) * (ta / 2n) / outside, 'a burn pays pool YOURSELF x amount / tokens outside the pool')
-  L = await launchState(live)
+  const L1 = await launchState(live)
+  const forfeit = big(L1.payForfeited) - big(L.payForfeited)
+  check(forfeit > 0n && forfeit === (big(L1.payUnvested) + forfeit) * (ta / 2n) / outside, "a burn of n out of S takes n/S of the creator's unvested pay")
+  check(got === big(L.poolBase) * (ta / 2n) / outside + forfeit, 'and pays n/S of the pool YOURSELF, plus that forfeit')
+  L = L1
   const priceAfter = Number(L.poolBase) / Number(L.poolTokenReserve)
   check(Math.abs(priceAfter / priceBefore - 1) < 1e-6, 'and the price does not move')
 
@@ -249,8 +277,19 @@ async function demo() {
   await faucet(b, yourself, 1_000_000_000_000n)
   await swap(d, b, live, 1_000_000_000_000n, true)
   check((await bal(ata(key(live.mint), b.publicKey))) > tb, 'YOURSELF buys WREN in the new pool')
+  const fees1 = big((await launchState(live)).fees)
+  check(fees1 === 1_000_000_000_000n - 1_000_000_000_000n * 9_900n / 10_000n, "the buy's 1% fee is kept apart, in YOURSELF, for the creator")
   await swap(d, b, live, tb / 10n, false)
   check((await bal(ata(yourself, b.publicKey))) > yb, 'and WREN sells for YOURSELF')
+  const fees2 = big((await launchState(live)).fees)
+  check(fees2 > fees1, "the sell's fee is taken in YOURSELF too")
+
+  const yc = await bal(ata(yourself, payer.publicKey))
+  await claimCreator(d, live)
+  const L2 = await launchState(live)
+  const paid = (await bal(ata(yourself, payer.publicKey))) - yc
+  check(big(L2.fees) === 0n && big(L2.payVested) === 0n && paid === fees2 + big(L2.pay) - big(L2.payUnvested) - big(L2.payForfeited),
+    "the creator collects the pool's fees and the pay vested so far, in YOURSELF")
 
   console.log('\nall checks passed')
 }
@@ -261,8 +300,8 @@ async function seed() {
   const usdc = key(d.usdc)
   const buyers = await fund(3, 0.06)
   for (const u of buyers) for (let i = 0; i < 2; i++) await faucet(u, usdc, 1_000_000_000n)
-  const launched = await createLaunch(d, { symbol: 'FINCH', name: 'Finch', seconds: 40, minRaise: 1_000 })
-  const missed = await createLaunch(d, { symbol: 'LARK', name: 'Lark', seconds: 40, minRaise: 100_000 })
+  const launched = await createLaunch(d, { symbol: 'FINCH', name: 'Finch', seconds: 150, minRaise: 1_000 })
+  const missed = await createLaunch(d, { symbol: 'LARK', name: 'Lark', seconds: 150, minRaise: 100_000 })
   await commit(d, buyers[0], launched, 1_200_000_000n)
   await commit(d, buyers[1], launched, 1_800_000_000n)
   await commit(d, buyers[2], missed, 500_000_000n)
