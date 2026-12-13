@@ -152,6 +152,20 @@ export function requireEnv(name) {
   return value;
 }
 
+// Scripts that send transactions must be told which chain they are meant for. Falling back
+// to the RPC's own chain id would make the check pass against whatever network the RPC is on.
+export function requireExpectedChainId() {
+  const raw = process.env.D17_EXPECTED_CHAIN_ID || process.env.EXPECTED_CHAIN_ID;
+  if (!raw) {
+    throw new Error("Missing D17_EXPECTED_CHAIN_ID (1 for Ethereum mainnet, 11155111 for Sepolia).");
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`D17_EXPECTED_CHAIN_ID must be a positive integer, got "${raw}".`);
+  }
+  return value;
+}
+
 export function assertFile(file) {
   if (!existsSync(file)) throw new Error(`Missing file: ${file}`);
 }

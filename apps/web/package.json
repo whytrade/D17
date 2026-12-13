@@ -1,7 +1,7 @@
 {
   "name": "@d17/web",
   "version": "1.0.0",
-  "private": false,
+  "private": true,
   "license": "MIT",
   "type": "module",
   "engines": {
