@@ -93,6 +93,11 @@ export function markdownOf(file: string) {
   return markdown;
 }
 
+/** A value placed inside a double-quoted HTML attribute. */
+function escapeAttribute(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/'/g, "&#39;");
+}
+
 /** Renders one repository markdown file to HTML, with links rewritten to this site. */
 export function render(file: string, markdown = markdownOf(file)) {
   const used = new Map<string, number>();
@@ -112,7 +117,7 @@ export function render(file: string, markdown = markdownOf(file)) {
       link(this: RendererThis, { href, title, tokens }: Tokens.Link) {
         const external = /^https?:/i.test(href);
         const text = this.parser.parseInline(tokens);
-        return `<a href="${href}"${title ? ` title="${title}"` : ""}${external ? ' rel="noopener noreferrer" target="_blank"' : ""}>${text}</a>`;
+        return `<a href="${escapeAttribute(href)}"${title ? ` title="${escapeAttribute(title)}"` : ""}${external ? ' rel="noopener noreferrer" target="_blank"' : ""}>${text}</a>`;
       },
     },
   });

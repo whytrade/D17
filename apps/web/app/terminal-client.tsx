@@ -103,7 +103,6 @@ const USD_ENABLED = process.env.NEXT_PUBLIC_ENABLE_USD !== "false";
 const DEFAULT_WETH = IS_MAINNET
   ? "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
   : "0xfff9976782d46cc05630d1f6ebab18b2324d6b14";
-const ZERO_HASH = "0x0000000000000000000000000000000000000000000000000000000000000000";
 const TOKEN_SYMBOL = process.env.NEXT_PUBLIC_D17_TOKEN_SYMBOL || "D17";
 // Testing aids (stage replay and launch-switcher dropdown)
 // render only when explicitly enabled - the public site ships without them.
@@ -1282,7 +1281,8 @@ function ParticipantsTerminal() {
   );
   const averageWalletPrice = totalCommitted > 0 && totalPreviewTokens > 0 ? totalCommitted / totalPreviewTokens : 0;
   const phaseText = phase ? describePhase(phase) : "Not loaded";
-  const rulesHashForTx = expectedRulesHash.trim() || ZERO_HASH;
+  // Empty until the launch's rules hash loads; requireRulesHash blocks sending before then.
+  const rulesHashForTx = expectedRulesHash.trim();
   const averageWalletPriceLabel = formatPriceNumber(averageWalletPrice);
   const participantLink = launchAddress ? d17Href("/launches", { launch: launchAddress }) : "";
   const displayActivityItems = useMemo(() => dedupeActivityForDisplay(activityItems), [activityItems]);
@@ -2854,6 +2854,7 @@ function ParticipantsTerminal() {
     await sendTx("check launch rules", async (signer) => {
       requireAddress(lockerAddress, "Locker");
       requireAddress(launchAddress, "Launch contract");
+      requireRulesHash(rulesHashForTx);
       const locker = await contractWithSigner("D17Locker", lockerAddress, signer);
       const ok = await locker.verifyLaunch(launchAddress, rulesHashForTx) as boolean;
       if (!ok) throw new Error("verifyLaunch returned false");
@@ -2946,6 +2947,7 @@ function ParticipantsTerminal() {
       const amount = ethers.parseEther(contribution);
       if (amount <= 0n) throw new Error("Contribution must be greater than 0 ETH.");
       if (!canCommit) throw new Error("ROUND_CLOSED");
+      requireRulesHash(rulesHashForTx);
       const locker = await contractWithSigner("D17Locker", lockerAddress, signer);
       const tx = await locker.commitToRound(launchAddress, selectedRound, rulesHashForTx, { value: amount }) as ethers.ContractTransactionResponse;
       await waitForTx(tx, `Round ${selectedRound + 1} commitment`);
@@ -2969,6 +2971,7 @@ function ParticipantsTerminal() {
     await sendTx("refund failed launch", async (signer) => {
       requireAddress(lockerAddress, "Locker");
       requireAddress(launchAddress, "Launch contract");
+      requireRulesHash(rulesHashForTx);
       const locker = await contractWithSigner("D17Locker", lockerAddress, signer);
       const tx = await locker.refundFailedLaunch(launchAddress, rulesHashForTx) as ethers.ContractTransactionResponse;
       await waitForTx(tx, "Failed launch refund");
@@ -3034,6 +3037,7 @@ function ParticipantsTerminal() {
       requireAddress(lockerAddress, "Locker");
       requireAddress(launchAddress, "Launch contract");
       const locker = await contractWithSigner("D17Locker", lockerAddress, signer);
+      if (phase?.phaseKind !== PHASE.POOL_READY) requireRulesHash(rulesHashForTx);
       const tx = phase?.phaseKind === PHASE.POOL_READY
         ? await locker.settleAfterGrace(launchAddress) as ethers.ContractTransactionResponse
         : await locker.settleAndClaim(launchAddress, rulesHashForTx) as ethers.ContractTransactionResponse;
@@ -6422,6 +6426,13 @@ function formatSettlementStatus(position: PositionSnapshot | null) {
 
 function requireAddress(value: string, label: string) {
   if (!ethers.isAddress(value)) throw new Error(`${label} is not a valid address.`);
+}
+
+/** The locker checks the rules hash on-chain, so a call without the loaded hash can only revert. */
+function requireRulesHash(value: string) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(value) || /^0x0{64}$/.test(value)) {
+    throw new Error("The launch's rules hash hasn't loaded yet. Wait a moment and try again.");
+  }
 }
 
 /** The phase the launch was in at a given moment, from the round schedule
