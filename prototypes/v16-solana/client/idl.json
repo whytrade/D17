@@ -61,8 +61,8 @@
     {
       "name": "create_launch",
       "docs": [
-        "A creator sets up a launch: the token is minted whole into the launch's vault (the sale, the pool's side and",
-        "the creator's allocation), with the rules fixed from here on."
+        "A creator sets up a launch: the token is minted whole into the launch's vault (the sale and the pool's side;",
+        "none of it is the creator's), with the rules fixed from here on."
       ],
       "discriminator": [
         239,
@@ -137,7 +137,8 @@
     {
       "name": "commit",
       "docs": [
-        "Commit USDC: it is swapped into YOURSELF at once, in YOURSELF's own pool, and the position records both."
+        "Commit USDC: it is swapped into YOURSELF at once, in YOURSELF's own pool, and the position records both.",
+        "After round 1, only if round 1 reached its minimum."
       ],
       "discriminator": [
         223,
@@ -232,8 +233,10 @@
     {
       "name": "refund",
       "docs": [
-        "Take it back, in YOURSELF: during the sale less the refund cost (which stays for the pool); after a launch",
-        "that missed its minimum, all of it, the cost included."
+        "Take it back, in YOURSELF. In rounds 1-4: the lower of what the commits bought and their USDC at the worst",
+        "rate the sale has seen, less the refund cost; what is held back (the cost and anything over that) stays for",
+        "the pool. After a launch whose round 1 missed its minimum: all the YOURSELF the commits bought, including",
+        "whatever earlier take-backs held back."
       ],
       "discriminator": [
         2,
@@ -288,8 +291,9 @@
     {
       "name": "finalize",
       "docs": [
-        "After the sale, anyone: the fees go out (D17's, the creator's), the pool opens at the average price paid, and",
-        "the pool tokens it does not need are burned. Short of the minimum, the launch is cancelled instead."
+        "After the sale, anyone: D17's fee goes out, the creator's pay is set aside to vest, the pool opens at the",
+        "average price paid, and the pool tokens it does not need are burned. If round 1 missed its minimum (which can",
+        "be called as soon as round 1 is over), or nothing is left in, the launch is cancelled instead."
       ],
       "discriminator": [
         171,
@@ -331,13 +335,6 @@
         },
         {
           "name": "fee_base",
-          "writable": true
-        },
-        {
-          "name": "creator"
-        },
-        {
-          "name": "creator_base",
           "writable": true
         },
         {
@@ -412,7 +409,8 @@
     {
       "name": "claim_creator",
       "docs": [
-        "The creator's allocation, unlocking in a straight line from the pool's opening."
+        "The creator's pay, in YOURSELF: what has vested of their share of the raise (a straight line from the pool's",
+        "opening, less what burns have forfeited), and the pool's fees so far."
       ],
       "discriminator": [
         231,
@@ -435,14 +433,14 @@
           "writable": true
         },
         {
-          "name": "token_mint"
+          "name": "base_mint"
         },
         {
-          "name": "token_vault",
+          "name": "base_vault",
           "writable": true
         },
         {
-          "name": "creator_token",
+          "name": "creator_base",
           "writable": true
         },
         {
@@ -463,7 +461,8 @@
     {
       "name": "swap",
       "docs": [
-        "Trade against the pool (token / YOURSELF, constant product, the fee left in the pool). `buy`: YOURSELF in."
+        "Trade against the pool (token / YOURSELF, constant product). The fee is always taken in YOURSELF and kept",
+        "apart for the creator: off the YOURSELF in on a buy, off the YOURSELF out on a sell. `buy`: YOURSELF in."
       ],
       "discriminator": [
         248,
@@ -538,8 +537,9 @@
     {
       "name": "burn",
       "docs": [
-        "The V16 burn: burn tokens for their share of the pool's YOURSELF, pool YOURSELF x amount / tokens outside the",
-        "pool. The pool's own tokens go down by the same share, so the price does not move."
+        "The V16 burn: burning n tokens out of the S outside the pool pays n/S of the pool's YOURSELF plus n/S of the",
+        "creator's unvested pay (which they forfeit). The pool's own tokens go down by the same n/S, so the price does",
+        "not move; the last burner takes what is left."
       ],
       "discriminator": [
         116,
@@ -687,10 +687,6 @@
             "type": "u64"
           },
           {
-            "name": "creator_tokens",
-            "type": "u64"
-          },
-          {
             "name": "min_raise",
             "type": "u64"
           },
@@ -699,7 +695,7 @@
             "type": "u16"
           },
           {
-            "name": "treasury_bps",
+            "name": "creator_bps",
             "type": "u16"
           },
           {
@@ -726,9 +722,27 @@
             "type": "u64"
           },
           {
+            "name": "round1_usdc",
+            "docs": [
+              "round 1's USDC, net of round 1's take-backs: what its minimum is checked against"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "worst_base",
+            "docs": [
+              "the worst rate seen, as one commit's YOURSELF bought for its USDC"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "worst_usdc",
+            "type": "u64"
+          },
+          {
             "name": "costs",
             "docs": [
-              "refund costs kept for the pool (YOURSELF)"
+              "YOURSELF take-backs held back (their cost and anything over the cap), kept for the pool"
             ],
             "type": "u64"
           },
@@ -760,7 +774,40 @@
             "type": "u64"
           },
           {
-            "name": "creator_claimed",
+            "name": "pay",
+            "docs": [
+              "the creator's pay in YOURSELF: all of it, still to vest, vested and not yet claimed, forfeited by burns"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "pay_unvested",
+            "type": "u64"
+          },
+          {
+            "name": "pay_vested",
+            "type": "u64"
+          },
+          {
+            "name": "pay_forfeited",
+            "type": "u64"
+          },
+          {
+            "name": "pay_at",
+            "docs": [
+              "when pay_unvested was last brought up to date, and when the vest ends"
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "vest_end",
+            "type": "i64"
+          },
+          {
+            "name": "fees",
+            "docs": [
+              "the pool's fees, in YOURSELF, not yet claimed by the creator"
+            ],
             "type": "u64"
           },
           {
@@ -781,6 +828,9 @@
         "fields": [
           {
             "name": "start",
+            "docs": [
+              "the sale, cut into five equal rounds"
+            ],
             "type": "i64"
           },
           {
@@ -796,13 +846,9 @@
             "type": "u64"
           },
           {
-            "name": "creator_tokens",
-            "type": "u64"
-          },
-          {
             "name": "min_raise",
             "docs": [
-              "in USDC base units"
+              "round 1's minimum, in USDC base units"
             ],
             "type": "u64"
           },
@@ -811,7 +857,10 @@
             "type": "u16"
           },
           {
-            "name": "treasury_bps",
+            "name": "creator_bps",
+            "docs": [
+              "the creator's share of the raise, paid in YOURSELF and vesting from the pool's opening"
+            ],
             "type": "u16"
           },
           {
@@ -857,7 +906,7 @@
           {
             "name": "cost",
             "docs": [
-              "refund costs paid, returned if the launch is cancelled"
+              "YOURSELF take-backs held back from this position, all returned if the launch is cancelled"
             ],
             "type": "u64"
           },
@@ -871,6 +920,68 @@
           }
         ]
       }
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "FaucetAmount",
+      "msg": "the faucet gives between 1 unit and 1,000 tokens a call"
+    },
+    {
+      "code": 6001,
+      "name": "Schedule",
+      "msg": "the sale must end after it starts, and start no earlier than now"
+    },
+    {
+      "code": 6002,
+      "name": "Split",
+      "msg": "the pool's tokens must be at least the sale's"
+    },
+    {
+      "code": 6003,
+      "name": "Fees",
+      "msg": "a fee is over its cap"
+    },
+    {
+      "code": 6004,
+      "name": "NotOpen",
+      "msg": "the sale is not open"
+    },
+    {
+      "code": 6005,
+      "name": "NotOver",
+      "msg": "the sale is not over"
+    },
+    {
+      "code": 6006,
+      "name": "Zero",
+      "msg": "nothing to do"
+    },
+    {
+      "code": 6007,
+      "name": "Swap",
+      "msg": "the swap into the base token returned less than asked"
+    },
+    {
+      "code": 6008,
+      "name": "Slippage",
+      "msg": "less out than the minimum"
+    },
+    {
+      "code": 6009,
+      "name": "Missed",
+      "msg": "round 1 missed its minimum: finalize, then take it all back"
+    },
+    {
+      "code": 6010,
+      "name": "Math",
+      "msg": "a number went out of range"
+    },
+    {
+      "code": 6011,
+      "name": "NotPinned",
+      "msg": "not the mint or pool this build is fixed to"
     }
   ]
 }

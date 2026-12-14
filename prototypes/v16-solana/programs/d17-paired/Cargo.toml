@@ -12,6 +12,8 @@ default = []
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+# pins the real USDC, YOURSELF and YOURSELF's pool; without it a launch takes the test mints it is given
+mainnet = []
 
 [dependencies]
 anchor-lang = { version = "=1.2.2", features = ["init-if-needed"] }
